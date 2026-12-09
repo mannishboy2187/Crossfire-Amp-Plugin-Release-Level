@@ -20,12 +20,10 @@ steps:
 uses: actions/checkout@v4
 
   - name: Configure CMake
-    run: |
-      cmake -B build -G "Visual Studio 17 2022" -A x64
+    run: cmake -B build -A x64
 
   - name: Build Release VST3
-    run: |
-      cmake --build build --config Release --target CrossfireAmpPlugin_VST3 --parallel
+    run: cmake --build build --config Release --target CrossfireAmpPlugin_VST3 --parallel
 
   - name: Upload Windows VST3 Artifact
     uses: actions/upload-artifact@v4
@@ -43,12 +41,10 @@ steps:
 uses: actions/checkout@v4
 
   - name: Configure CMake
-    run: |
-      cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+    run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
   - name: Build Release VST3
-    run: |
-      cmake --build build --config Release --target CrossfireAmpPlugin_VST3 --parallel
+    run: cmake --build build --config Release --target CrossfireAmpPlugin_VST3 --parallel
 
   - name: Upload macOS VST3 Artifact
     uses: actions/upload-artifact@v4
