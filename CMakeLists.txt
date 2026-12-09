@@ -1,10 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment target" FORCE)
+
 project(CrossfireAmpPlugin VERSION 1.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment target" FORCE)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "" FORCE)
@@ -22,17 +23,17 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(CrossfireAmpPlugin
-    COMPANY_NAME               "Crossfire Audio"
-    IS_SYNTH                   FALSE
-    NEEDS_MIDI_INPUT           FALSE
-    NEEDS_MIDI_OUTPUT          FALSE
-    IS_MIDI_EFFECT             FALSE
+    COMPANY_NAME                "Crossfire Audio"
+    IS_SYNTH                    FALSE
+    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_OUTPUT           FALSE
+    IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD    FALSE
-    PLUGIN_MANUFACTURER_CODE   Crsf
-    PLUGIN_CODE                Cf63
-    FORMATS                    VST3
-    PRODUCT_NAME               "Crossfire Amp Plugin"
+    COPY_PLUGIN_AFTER_BUILD     FALSE
+    PLUGIN_MANUFACTURER_CODE    Crsf
+    PLUGIN_CODE                 Cf63
+    FORMATS                     VST3
+    PRODUCT_NAME                "Crossfire Amp Plugin"
 )
 
 target_sources(CrossfireAmpPlugin
@@ -57,4 +58,3 @@ target_link_libraries(CrossfireAmpPlugin
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
-```
