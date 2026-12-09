@@ -289,10 +289,10 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // Physical 12AX7 Common-Cathode Triode Stage
-    //   - Inter-stage Coupling Cap HPF (TPT 1-pole @ 14 Hz)
+    //   - Configurable Inter-stage Coupling Cap HPF (TPT 1-pole, tightens sub-bass)
     //   - Authentic Cathode Bypass High-Shelf (2.7k//0.68uF tightens bass
     //     organically instead of killing low E fundamental)
-    //   - Dynamic Grid-Current Bias Shift (softplus detector, fast atk / warm rel)
+    //   - Dynamic Grid-Current Bias Shift (softplus detector, clamped against blocking)
     //   - 1st-Order ADAA C-infinity Triode Waveshaper
     //   - Per-Stage Miller Capacitance Low-Pass Filter (TPT 1-pole)
     // --------------------------------------------------------------------------
@@ -305,16 +305,25 @@ namespace VintageAmpDSP
             biasAtkAlpha = timeConstantToAlpha(0.0018, fs);
             biasRelAlpha = timeConstantToAlpha(0.0320, fs);
 
-            // Inter-stage coupling DC blocker (14 Hz TPT)
-            const double kDc = std::tan(std::min(kPi * 14.0 / fs, 1.45));
-            dcBlockG = kDc / (1.0 + kDc);
-
+            // 스테이지별 커플링 캡 HPF 캐시 초기화 (게인 스테이지 초저역 뭉개짐 방지)
+            cachedDcFc     = -1.0;
             cachedShelfFc  = -1.0;
             cachedMillerFc = -1.0;
+            setCouplingCutoff(48.0);
             setCathodeShelf(4.24, 0.92, 1.0);
             setMillerCutoff(15500.0);
             setParameters(1.2, 0.24, 0.12);
             reset();
+        }
+
+        void setCouplingCutoff(double fc) noexcept
+        {
+            if (fc != cachedDcFc)
+            {
+                cachedDcFc = fc;
+                const double kDc = std::tan(std::min(kPi * fc / fs, 1.45));
+                dcBlockG = kDc / (1.0 + kDc);
+            }
         }
 
         void setCathodeShelf(double fc, double lowGain, double highGain) noexcept
@@ -357,7 +366,7 @@ namespace VintageAmpDSP
 
         inline double processSample(double x) noexcept
         {
-            // 1. Inter-stage coupling cap (TPT 14 Hz HPF)
+            // 1. Inter-stage coupling cap (TPT HPF)
             const double vDc = (x - dcLpState) * dcBlockG;
             const double dcLp = vDc + dcLpState;
             dcLpState = dcLp + vDc;
@@ -369,11 +378,11 @@ namespace VintageAmpDSP
             shelfLpState = shLp + vSh;
             const double shapedIn = acIn * shelfLowGain + (acIn - shLp) * shelfHighDiff;
 
-            // 3. Smooth Grid-Current Conduction & Dynamic Bias Shift ("Bloom")
+            // 3. Smooth Grid-Current Conduction & Dynamic Bias Shift ("Bloom", clamped to avoid blocking)
             const double gridDrive = shapedIn * drive;
             const double overGrid = gridDrive - 0.35;
             const double gridCurrent = 0.5 * (overGrid + std::sqrt(overGrid * overGrid + 0.04));
-            const double targetBias = gridCurrent * biasShift;
+            const double targetBias = std::min(0.42, gridCurrent * biasShift);
             const double bAlpha = (targetBias > biasOffset) ? biasAtkAlpha : biasRelAlpha;
             biasOffset += bAlpha * (targetBias - biasOffset);
 
@@ -389,6 +398,7 @@ namespace VintageAmpDSP
 
     private:
         double fs = 384000.0;
+        double cachedDcFc = -1.0;
         double dcBlockG = 0.0001;
         double cachedShelfFc = -1.0;
         double shelfG = 0.001;
@@ -567,8 +577,8 @@ namespace VintageAmpDSP
             tSvfCbp = d1 / std::max(w0, 1e-6);
             tSvfClp = d0 / std::max(w0 * w0, 1e-6);
 
-            // Authentic post-tone-stack gain calibrated for studio Hi-Z dynamics
-            constexpr double kMakeupGain = 21.5;
+            // Authentic post-tone-stack gain calibrated for tight high-gain breakup
+            constexpr double kMakeupGain = 16.5;
             tGainInf = (b3 * invA3) * kMakeupGain;
 
             orangeDropClarity = (!isSupa && crossfireMod);
@@ -1018,7 +1028,7 @@ namespace VintageAmpDSP
             piGridHpGStock = kPiStock / (1.0 + kPiStock);
             piGridHpG470k  = kPi470k  / (1.0 + kPi470k);
 
-            const double kOtSub  = std::tan(std::min(kPi * 24.0    / fs, 1.45));
+            const double kOtSub  = std::tan(std::min(kPi * 48.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 155.0   / fs, 1.45));
             const double kOtHf   = std::tan(std::min(kPi * 13500.0 / fs, 1.45));
             const double kNfb    = std::tan(std::min(kPi * 16000.0 / fs, 1.45));
@@ -1129,7 +1139,7 @@ namespace VintageAmpDSP
             const double otFluxLow = vCore + otCoreState;
             otCoreState = otFluxLow + vCore;
             const double otFluxHigh = otAc - otFluxLow;
-            const double otWarmLow  = otCoreSat.process(otFluxLow * 1.18) * 0.8475;
+            const double otWarmLow  = otCoreSat.process(otFluxLow * 1.06) * (1.0 / 1.06);
             const double otCoreOut  = otWarmLow + otFluxHigh;
 
             const double vHf = (otCoreOut - otHfState) * otHfG;
@@ -1171,7 +1181,7 @@ namespace VintageAmpDSP
             lowSplitState = lowPart + vLow;
             const double highPart = s - lowPart;
 
-            const double excDrive = isSupa ? 1.16 : 1.05;
+            const double excDrive = isSupa ? 1.05 : 1.02;
             const double lowSoft  = coneSat.process(lowPart * excDrive) / excDrive;
             return lowSoft + highPart;
         }
@@ -1300,23 +1310,23 @@ namespace VintageAmpDSP
 
             if (model == AmpModel::SupaDupaReverb63)
             {
-                // '63 4x10" Open-Back Alnico Pine Cabinet Voicing (CTS)
+                // '63 4x10" Open-Back Alnico Pine Cabinet Voicing (CTS) - Tightened Low & Smooth High
                 outputMakeup = 0.94;
 
-                calcHighPass(0, 82.0, 0.78);
-                calcHighPass(1, 54.0, 0.707);
-                calcPeaking(2, 102.0, 2.30, 4.6);
-                calcPeaking(3, 215.0, 2.10, -3.2);
-                calcPeaking(4, 390.0, 1.30, 1.8);
+                calcHighPass(0, 88.0, 0.75);
+                calcHighPass(1, 62.0, 0.707);
+                calcPeaking(2, 102.0, 2.30, 2.4);
+                calcPeaking(3, 215.0, 1.90, -3.6);
+                calcPeaking(4, 390.0, 1.30, 1.6);
                 calcPeaking(5, 660.0, 1.80, -2.0);
-                calcPeaking(6, 1450.0, 2.10, 2.5);
-                calcPeaking(7, 2550.0, 2.60, 3.3);
-                calcPeaking(8, 3380.0, 4.40, -4.8);
-                calcPeaking(9, 4250.0, 3.00, 2.4);
-                calcPeaking(10, 6100.0, 2.60, -7.0);
-                calcLowPass(11, 4950.0, 0.90);
-                calcLowPass(12, 5500.0, 0.72);
-                calcLowPass(13, 6600.0, 0.65);
+                calcPeaking(6, 1450.0, 2.10, 2.2);
+                calcPeaking(7, 2550.0, 2.60, 2.6);
+                calcPeaking(8, 3380.0, 4.40, -5.0);
+                calcPeaking(9, 4250.0, 3.00, 0.4);
+                calcPeaking(10, 5600.0, 2.40, -8.5);
+                calcLowPass(11, 4450.0, 0.82);
+                calcLowPass(12, 4850.0, 0.707);
+                calcLowPass(13, 5400.0, 0.65);
 
                 constexpr double delaysMs[5] = { 0.22, 0.51, 1.38, 2.42, 3.65 };
                 constexpr double gains[5]    = { -0.09, 0.075, -0.085, 0.060, -0.040 };
@@ -1324,23 +1334,23 @@ namespace VintageAmpDSP
             }
             else
             {
-                // '64 1x15" Open-Back Aluminum-Dome Cabinet Voicing (JBL D130F)
+                // '64 1x15" Open-Back Aluminum-Dome Cabinet Voicing (JBL D130F) - Tightened Low & Smooth High
                 outputMakeup = 0.90;
 
-                calcHighPass(0, 64.0, 0.82);
-                calcHighPass(1, 42.0, 0.707);
-                calcPeaking(2, 76.0, 2.40, 5.0);
-                calcPeaking(3, 168.0, 2.10, -2.6);
-                calcPeaking(4, 285.0, 1.30, 2.0);
+                calcHighPass(0, 72.0, 0.78);
+                calcHighPass(1, 48.0, 0.707);
+                calcPeaking(2, 76.0, 2.40, 2.6);
+                calcPeaking(3, 168.0, 2.00, -3.2);
+                calcPeaking(4, 285.0, 1.30, 1.8);
                 calcPeaking(5, 690.0, 1.60, -1.8);
-                calcPeaking(6, 1720.0, 2.00, 2.4);
-                calcPeaking(7, 2680.0, 2.60, 4.0);
-                calcPeaking(8, 3780.0, 4.60, -4.6);
-                calcPeaking(9, 4680.0, 3.00, 3.0);
-                calcPeaking(10, 7100.0, 2.60, -7.5);
-                calcLowPass(11, 5750.0, 0.90);
-                calcLowPass(12, 6400.0, 0.72);
-                calcLowPass(13, 7600.0, 0.65);
+                calcPeaking(6, 1720.0, 2.00, 2.2);
+                calcPeaking(7, 2680.0, 2.60, 3.0);
+                calcPeaking(8, 3780.0, 4.60, -4.8);
+                calcPeaking(9, 4680.0, 3.00, 0.5);
+                calcPeaking(10, 6200.0, 2.40, -8.5);
+                calcLowPass(11, 4850.0, 0.82);
+                calcLowPass(12, 5300.0, 0.707);
+                calcLowPass(13, 6000.0, 0.65);
 
                 constexpr double delaysMs[3] = { 1.48, 2.55, 3.88 };
                 constexpr double gains[3]    = { -0.085, 0.065, -0.040 };
@@ -1954,6 +1964,11 @@ private:
 
             for (size_t ch = 0; ch < nCh; ++ch)
             {
+                // 게인 스테이지 앞단 초저역 정리 (6번줄 기음은 유지하고 뭉개지는 서브 저역만 차단)
+                v2aPreamp[ch].setCouplingCutoff(crossfireMod ? 76.0 : 65.0);
+                v2bRecovery[ch].setCouplingCutoff(78.0);
+                v4bReverbRecovery[ch].setCouplingCutoff(55.0);
+
                 if (isSupa)
                 {
                     if (crossfireMod)
