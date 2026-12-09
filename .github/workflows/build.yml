@@ -48,5 +48,3 @@ uses: actions/checkout@v4
       name: CrossfireAmpPlugin-macOS-Universal-VST3
       path: build/CrossfireAmpPlugin_artefacts/Release/VST3/Crossfire Amp Plugin.vst3
       if-no-files-found: error
-
-
