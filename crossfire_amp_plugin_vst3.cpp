@@ -15,7 +15,7 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - STUDIO WHITE-BOX EDITION (v9.0 — MK VII ENGINE UPGRADE)
+// CROSSFIRE AMP PLUGIN - STUDIO ANALOG REALISM EDITION (v9.1 — MK VII + ANALOG REALISM PACK)
 // Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
 //                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
 //
@@ -290,12 +290,17 @@ namespace VintageAmpDSP
             b2Atk = coeff(12.0);  b2Rel = coeff(95.0);
             b3Atk = coeff(22.0);  b3Rel = coeff(130.0);
             b4Atk = coeff(38.0);  b4Rel = coeff(180.0);
+
+            const double wRip = 2.0 * kPi * 120.0 / std::max(8000.0, baseFs); // 120 Hz Full-Wave Rectifier Ripple
+            ripDCos = std::cos(wRip);
+            ripDSin = std::sin(wRip);
             reset();
         }
 
         void reset(bool crossfireMod = false) noexcept
         {
             sag1 = sag2 = sag3 = sag4 = 0.0;
+            ripCos = 1.0; ripSin = 0.0; ripRenorm = 0u;
             const double nom = crossfireMod ? 1.10 : 1.04;
             b1 = b2 = b3 = nom;
             b4 = nom * (crossfireMod ? 1.07 : 1.00);
@@ -331,8 +336,21 @@ namespace VintageAmpDSP
 
             const double v1PulledLift = crossfireMod ? 1.07 : 1.00;
 
-            b1 = std::max(0.65, nominalRail * (1.0 - sag1));
-            b2 = std::max(0.65, nominalRail * (1.0 - sag2));
+            // Current-Coupled 120 Hz Full-Wave Rectifier B+ Ripple (Ghost Notes / Analog Glue)
+            // Stock '78 50uF bank has lively ripple (0.0095); Diaz Mod 220uF bank is ultra-stiff (0.0040)
+            const double nextRC = ripCos * ripDCos - ripSin * ripDSin;
+            const double nextRS = ripSin * ripDCos + ripCos * ripDSin;
+            ripCos = nextRC; ripSin = nextRS;
+            if ((++ripRenorm & 1023u) == 0u)
+            {
+                const double invM = 0.5 * (3.0 - (ripCos * ripCos + ripSin * ripSin));
+                ripCos *= invM; ripSin *= invM;
+            }
+            const double ripWave  = ripSin + 0.26 * (2.0 * ripSin * ripCos); // 120 Hz + 240 Hz rectifier sawtooth
+            const double ripDepth = (crossfireMod ? 0.0040 : 0.0095) * load;
+
+            b1 = std::max(0.65, nominalRail * (1.0 - sag1) * (1.0 - ripDepth * ripWave));
+            b2 = std::max(0.65, nominalRail * (1.0 - sag2) * (1.0 - 0.72 * ripDepth * ripWave));
             b3 = std::max(0.68, nominalRail * (1.0 - sag3));
             b4 = std::max(0.72, nominalRail * v1PulledLift * (1.0 - sag4));
         }
@@ -349,6 +367,8 @@ namespace VintageAmpDSP
         double b3Atk = 0.00095, b3Rel = 0.00016;
         double b4Atk = 0.00055, b4Rel = 0.00012;
         double sag1 = 0.0, sag2 = 0.0, sag3 = 0.0, sag4 = 0.0;
+        double ripCos = 1.0, ripSin = 0.0, ripDCos = 1.0, ripDSin = 0.0;
+        uint32_t ripRenorm = 0u;
     };
 
     // --------------------------------------------------------------------------
@@ -360,7 +380,7 @@ namespace VintageAmpDSP
     public:
         void prepare(double sampleRate)
         {
-            fs = sampleRate;
+            fs = std::max(8000.0, sampleRate);
             constexpr double cMiller = 120e-12;
             const double w34k  = 1.0 / (34000.0  * cMiller);
             const double w100k = 1.0 / (100000.0 * cMiller);
@@ -368,17 +388,53 @@ namespace VintageAmpDSP
             const double k100  = std::tan(std::min(w100k / (2.0 * fs), 1.45));
             g34k  = k34  / (1.0 + k34);
             g100k = k100 / (1.0 + k100);
+
+            const double kNoise = std::tan(std::min(kPi * 2600.0 / fs, 1.45));
+            noiseLpG = kNoise / (1.0 + kNoise);
+            const double wHum = 2.0 * kPi * 60.0 / fs;
+            humDCos = std::cos(wHum);
+            humDSin = std::sin(wHum);
             reset();
         }
 
-        void reset() noexcept { lpState = 0.0; }
-        void sanitize() noexcept { lpState = flushDenormal(lpState); }
+        void reset() noexcept
+        {
+            lpState = 0.0;
+            noiseLpState = 0.0;
+            humCos = 1.0; humSin = 0.0; humRenorm = 0u;
+        }
+
+        void sanitize() noexcept
+        {
+            lpState      = flushDenormal(lpState);
+            noiseLpState = flushDenormal(noiseLpState);
+        }
 
         inline double processSample(double x, bool useDiaz100k) noexcept
         {
             if (!std::isfinite(x))
                 return 0.0;
-            const double safeX = std::clamp(x, -24.0, 24.0);
+
+            // Subtle analog thermal/heater micro-noise floor (~ -90 dBFS; 0 when bypassed)
+            noiseSeed ^= noiseSeed << 13;
+            noiseSeed ^= noiseSeed >> 17;
+            noiseSeed ^= noiseSeed << 5;
+            const double white = (static_cast<double>(noiseSeed & 0x00ffffffu) * (1.0 / 8388608.0)) - 1.0;
+            const double vN = (white - noiseLpState) * noiseLpG;
+            const double warmNoise = vN + noiseLpState;
+            noiseLpState = warmNoise + vN;
+
+            const double nextHC = humCos * humDCos - humSin * humDSin;
+            const double nextHS = humSin * humDCos + humCos * humDSin;
+            humCos = nextHC; humSin = nextHS;
+            if ((++humRenorm & 2047u) == 0u)
+            {
+                const double invM = 0.5 * (3.0 - (humCos * humCos + humSin * humSin));
+                humCos *= invM; humSin *= invM;
+            }
+            const double microBreath = warmNoise * 1.4e-4 + humSin * 4.0e-5;
+
+            const double safeX = std::clamp(x, -24.0, 24.0) + microBreath;
             const double g = useDiaz100k ? g100k : g34k;
             const double v = (safeX - lpState) * g;
             const double y = v + lpState;
@@ -391,6 +447,10 @@ namespace VintageAmpDSP
         double g34k  = 0.35;
         double g100k = 0.16;
         double lpState = 0.0;
+        double noiseLpG = 0.04, noiseLpState = 0.0;
+        double humCos = 1.0, humSin = 0.0, humDCos = 1.0, humDSin = 0.0;
+        uint32_t noiseSeed = 0x13579bdfu;
+        uint32_t humRenorm = 0u;
     };
 
     // --------------------------------------------------------------------------
@@ -414,6 +474,10 @@ namespace VintageAmpDSP
             const double rateScale = 192000.0 / std::max(44100.0, fs);
             baseChargeRate    = 0.00075 * rateScale;
             baseDischargeRate = 0.000044 * rateScale;
+            cathAtk = std::exp(-1.0 / (0.012  * std::max(8000.0, fs)));
+            cathRel = std::exp(-1.0 / (0.048  * std::max(8000.0, fs)));
+            milAtk  = std::exp(-1.0 / (0.0004 * std::max(8000.0, fs)));
+            milRel  = std::exp(-1.0 / (0.0035 * std::max(8000.0, fs)));
 
             cachedShelfFc   = -1.0;
             cachedMillerFc  = -1.0;
@@ -444,8 +508,12 @@ namespace VintageAmpDSP
             if (fc != cachedMillerFc)
             {
                 cachedMillerFc = fc;
-                const double k = std::tan(std::min(kPi * fc / fs, 1.45));
-                millerG = k / (1.0 + k);
+                const double fLo = std::clamp(fc, 1000.0, fs * 0.40);
+                const double fHi = std::clamp(fc * 1.65, fLo, fs * 0.43);
+                const double kLo = std::tan(std::min(kPi * fLo / fs, 1.45));
+                const double kHi = std::tan(std::min(kPi * fHi / fs, 1.45));
+                millerG   = kLo / (1.0 + kLo);
+                millerGHi = kHi / (1.0 + kHi);
             }
         }
 
@@ -493,6 +561,8 @@ namespace VintageAmpDSP
             shelfLpState  = 0.0;
             millerLpState = 0.0;
             gridCapV      = 0.0;
+            cathBiasV     = 0.0;
+            millerEnv     = 0.0;
             plateSat.reset();
         }
 
@@ -502,6 +572,8 @@ namespace VintageAmpDSP
             shelfLpState  = flushDenormal(shelfLpState);
             millerLpState = flushDenormal(millerLpState);
             gridCapV      = flushDenormal(gridCapV);
+            cathBiasV     = flushDenormal(cathBiasV);
+            millerEnv     = flushDenormal(millerEnv);
         }
 
         inline double processSample(double x, double rail, double invRail,
@@ -522,13 +594,14 @@ namespace VintageAmpDSP
             shelfLpState = shLp + vSh;
             const double shapedIn = acIn * shelfLowGain + (acIn - shLp) * shelfHighDiff;
 
-            // 3. Exact Analytical ZDF Forward Grid Conduction (zero iterations, zero silent DC)
-            const double vin     = shapedIn * drive;
-            const double vTarget = vin - (enableBlocking ? gridCapV : 0.0);
-            const double vth     = gridThreshold * rail;
-            const double u       = vTarget - vth;
-            const double vgZero  = zdfC2 * (std::sqrt(vth * vth + zdfKEps) - vth);
-            const double vg      = vth + zdfC1 * u - zdfC2 * std::sqrt(u * u + zdfKEps) + vgZero;
+            // 3. Exact Analytical ZDF Forward Grid Conduction + Dynamic Cathode Bias Shift (Rk//Ck)
+            const double vin         = shapedIn * drive;
+            const double effHeadroom = plateHeadroom * rail;
+            const double vTarget     = vin - (enableBlocking ? gridCapV : 0.0) - cathBiasV * (effHeadroom * 0.20);
+            const double vth         = gridThreshold * rail;
+            const double u           = vTarget - vth;
+            const double vgZero      = zdfC2 * (std::sqrt(vth * vth + zdfKEps) - vth);
+            const double vg          = vth + zdfC1 * u - zdfC2 * std::sqrt(u * u + zdfKEps) + vgZero;
 
             // 4. Grid Blocking (only on capacitor-coupled stages V2B / V4B; disabled on Direct-Grid V2A!)
             if (enableBlocking)
@@ -545,14 +618,25 @@ namespace VintageAmpDSP
             }
 
             // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (ADAA-1 LUT, unity small-signal slope)
-            const double effHeadroom = plateHeadroom * rail;
-            const double plateIn     = vg * invPlateHeadroom * invRail + biasRatio;
+            const double vNorm       = vg * invPlateHeadroom * invRail;
+            const double dynBias     = biasRatio - cathBiasV * 0.14;
+            const double plateIn     = vNorm + dynBias;
             const double plateOut    = (effHeadroom * invSech2Bias)
                                      * (plateSat.process(plateIn, lut) - biasOffset);
 
-            // 6. Per-Stage Miller Capacitance LPF (TPT 1-pole)
-            const double vMil = (plateOut - millerLpState) * millerG;
-            const double out  = vMil + millerLpState;
+            // Update Dynamic Cathode Cap Shift & Dynamic Miller Opening Envelopes
+            const double cathTarget  = std::clamp(std::max(0.0, vNorm - 0.36) * 0.22, 0.0, 0.16);
+            const double cathC       = (cathTarget > cathBiasV) ? cathAtk : cathRel;
+            cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
+
+            const double satAmt = std::clamp(vNorm * vNorm * 0.55, 0.0, 1.0);
+            const double milC   = (satAmt > millerEnv) ? milAtk : milRel;
+            millerEnv = milC * millerEnv + (1.0 - milC) * satAmt;
+
+            // 6. Dynamic Per-Stage Miller Capacitance LPF (opens up during saturation for crisp pick attack!)
+            const double dynMillerG = millerG + millerEnv * (millerGHi - millerG);
+            const double vMil       = (plateOut - millerLpState) * dynMillerG;
+            const double out        = vMil + millerLpState;
             millerLpState = out + vMil;
             return out;
         }
@@ -566,7 +650,9 @@ namespace VintageAmpDSP
         double shelfHighDiff = 0.08;
 
         double cachedMillerFc = -1.0;
-        double millerG = 0.24;
+        double millerG = 0.24, millerGHi = 0.34;
+        double cathAtk = 0.999, cathRel = 0.9998, cathBiasV = 0.0;
+        double milAtk  = 0.985, milRel  = 0.996,  millerEnv = 0.0;
 
         double plateHeadroom    = 1.45;
         double invPlateHeadroom = 1.0 / 1.45;
@@ -1843,10 +1929,30 @@ namespace VintageAmpDSP
             const double kDc = std::tan(std::min(kPi * 20.0 / fs, 1.45));
             diDcGuardG = kDc / (1.0 + kDc);
 
-            // Post-IR Studio Console Conditioner (3 Biquads)
+            // Pre-IR Midrange 10" CTS Paper Cone Breakup (1.75..3.2 kHz) + Dynamic Voice-Coil Le
+            const double kMidHi = std::tan(std::min(kPi * std::min(3200.0, fs * 0.40) / fs, 1.45));
+            const double kMidLo = std::tan(std::min(kPi * std::min(1750.0, fs * 0.35) / fs, 1.45));
+            coneMidLpG = kMidHi / (1.0 + kMidHi);
+            coneMidHpG = kMidLo / (1.0 + kMidLo);
+
+            const double kLeHi = std::tan(std::min(kPi * std::min(10400.0, fs * 0.42) / fs, 1.45));
+            const double kLeLo = std::tan(std::min(kPi * std::min(6500.0,  fs * 0.36) / fs, 1.45));
+            leGOpen   = kLeHi / (1.0 + kLeHi);
+            leGClosed = kLeLo / (1.0 + kLeLo);
+            excAtk = 1.0 - std::exp(-1.0 / std::max(1.0, 0.010 * fs));
+            excRel = 1.0 - std::exp(-1.0 / std::max(1.0, 0.080 * fs));
+
+            // Post-IR Studio Console Conditioner + Transformer Mic Preamp (Neve/API Iron + Air)
+            const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
+            ironLpG = kIron / (1.0 + kIron);
+            const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
+            postDcG = kPostDc / (1.0 + kPostDc);
+
             calcHighPass(0, 52.0, 0.7071);      // Clean console subsonic HPF
             calcPeaking(1, 285.0, 1.25, -1.20); // Tames open-back 4x10 low-mid boxiness
-            calcLowPass(2, 8200.0, 0.65);       // Zero ultrasonic fizz under heavy drive
+            calcLowPass(2, 8400.0, 0.65);       // Zero ultrasonic fizz under heavy drive
+            calcPeaking(3, 110.0, 0.85, +0.55); // Console output transformer low-end weight
+            calcHighShelf(4, 10200.0, 0.65, +1.10); // Silky studio console air sheen
 
             reset();
         }
@@ -1856,7 +1962,15 @@ namespace VintageAmpDSP
             thermalEnv   = 0.0;
             duffingState = 0.0;
             diDcState    = 0.0;
-            for (int i = 0; i < 3; ++i)
+            excursionEnv = 0.0;
+            coneMidLpSt  = 0.0;
+            coneMidHpSt  = 0.0;
+            leState      = 0.0;
+            ironLpState  = 0.0;
+            postDcState  = 0.0;
+            coneMidSat.reset();
+            ironSat.reset();
+            for (int i = 0; i < 5; ++i)
                 z1[i] = z2[i] = 0.0;
         }
 
@@ -1865,7 +1979,13 @@ namespace VintageAmpDSP
             thermalEnv   = flushDenormal(thermalEnv);
             duffingState = flushDenormal(duffingState);
             diDcState    = flushDenormal(diDcState);
-            for (int i = 0; i < 3; ++i)
+            excursionEnv = flushDenormal(excursionEnv);
+            coneMidLpSt  = flushDenormal(coneMidLpSt);
+            coneMidHpSt  = flushDenormal(coneMidHpSt);
+            leState      = flushDenormal(leState);
+            ironLpState  = flushDenormal(ironLpState);
+            postDcState  = flushDenormal(postDcState);
+            for (int i = 0; i < 5; ++i)
             {
                 z1[i] = flushDenormal(z1[i]);
                 z2[i] = flushDenormal(z2[i]);
@@ -1891,10 +2011,34 @@ namespace VintageAmpDSP
             const double highBand = s - lowBand;
             const double lb2 = lowBand * lowBand;
             const double lowSat = lowBand - duffingDepth * lowBand * lb2 / (1.0 + 0.6 * lb2);
-            return highBand + lowSat;
+            double mech = highBand + lowSat;
+
+            // 3. 10" CTS Midrange Paper Cone Breakup ("Cone Cry", 1.75..3.2 kHz)
+            const double vMl = (mech - coneMidLpSt) * coneMidLpG;
+            const double ml  = vMl + coneMidLpSt;
+            coneMidLpSt = ml + vMl;
+            const double vMh = (ml - coneMidHpSt) * coneMidHpG;
+            const double mh  = vMh + coneMidHpSt;
+            coneMidHpSt = mh + vMh;
+            const double midBand = ml - mh;
+
+            const auto* lut = AdaaTanhLUT::getTable();
+            const double midDrv  = midBand * 0.78;
+            const double midHarm = coneMidSat.process(midDrv + 0.085 * midDrv * midDrv, lut) * (1.0 / 0.78) - midBand;
+            mech += midHarm * (crossfireMod ? 0.14 : 0.19);
+
+            // 4. Dynamic Voice-Coil Inductance (Le) HF Rounding under Heavy Speaker Excursion
+            const double absX = std::abs(mech);
+            excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
+            const double leMod = std::clamp(excursionEnv * 0.45, 0.0, 1.0);
+            const double leG   = leGOpen + leMod * (leGClosed - leGOpen);
+            const double vLe   = (mech - leState) * leG;
+            const double out   = vLe + leState;
+            leState = out + vLe;
+            return out;
         }
 
-        // Post-IR mix-ready studio console conditioning
+        // Post-IR mix-ready studio console conditioning + Neve/API Transformer Mic Preamp Stage
         inline double processPostIrConditioner(double x) noexcept
         {
             if (!std::isfinite(x)) return 0.0;
@@ -1906,7 +2050,30 @@ namespace VintageAmpDSP
                 z2[i] = b2[i] * s - a2[i] * y;
                 s = y;
             }
-            return s;
+
+            // Console Transformer Iron Low-End Saturation (<145 Hz) + Weight/Air Polish + 8 Hz DC Guard
+            const double vIr = (s - ironLpState) * ironLpG;
+            const double ironLow = vIr + ironLpState;
+            ironLpState = ironLow + vIr;
+            const double ironHigh = s - ironLow;
+
+            constexpr double kIronHead = 2.4;
+            const double iu = ironLow / kIronHead;
+            const auto* lut = AdaaTanhLUT::getTable();
+            double cOut = kIronHead * ironSat.process(iu + 0.042 * iu * iu, lut) + ironHigh;
+
+            for (int i = 3; i < 5; ++i)
+            {
+                const double y = b0[i] * cOut + z1[i];
+                z1[i] = b1[i] * cOut - a1[i] * y + z2[i];
+                z2[i] = b2[i] * cOut - a2[i] * y;
+                cOut = y;
+            }
+
+            const double vDc = (cOut - postDcState) * postDcG;
+            const double dcLp = vDc + postDcState;
+            postDcState = dcLp + vDc;
+            return cOut - dcLp;
         }
 
         // Pure DI mode 20 Hz subsonic/DC guard (uncolored for external IR loaders)
@@ -1975,9 +2142,42 @@ namespace VintageAmpDSP
         double diDcGuardG = 0.0013;
         double diDcState = 0.0;
 
-        double b0[3] = { 1.0, 1.0, 1.0 }, b1[3] = {}, b2[3] = {};
-        double a1[3] = {}, a2[3] = {};
-        double z1[3] = {}, z2[3] = {};
+        void calcHighShelf(int idx, double fc, double Q, double gainDB) noexcept
+        {
+            if (fc >= fs * 0.45)
+            {
+                b0[idx] = 1.0; b1[idx] = b2[idx] = a1[idx] = a2[idx] = 0.0;
+                return;
+            }
+            const double A = std::pow(10.0, gainDB / 40.0);
+            const double w0 = 2.0 * kPi * fc / fs;
+            const double cosW0 = std::cos(w0);
+            const double sinW0 = std::sin(w0);
+            const double alpha = sinW0 / (2.0 * std::max(0.15, Q));
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+
+            const double nb0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha);
+            const double nb1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
+            const double nb2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha);
+            const double na0 = (A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha;
+            const double na1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
+            const double na2 = (A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha;
+            const double invA0 = 1.0 / na0;
+            b0[idx] = nb0 * invA0; b1[idx] = nb1 * invA0; b2[idx] = nb2 * invA0;
+            a1[idx] = na1 * invA0; a2[idx] = na2 * invA0;
+        }
+
+        double coneMidLpG = 0.18, coneMidLpSt = 0.0;
+        double coneMidHpG = 0.10, coneMidHpSt = 0.0;
+        double leGOpen = 0.44, leGClosed = 0.30, leState = 0.0;
+        double excAtk = 0.002, excRel = 0.00025, excursionEnv = 0.0;
+        double ironLpG = 0.01, ironLpState = 0.0;
+        double postDcG = 0.0005, postDcState = 0.0;
+        AdAaSymSat coneMidSat, ironSat;
+
+        double b0[5] = { 1.0, 1.0, 1.0, 1.0, 1.0 }, b1[5] = {}, b2[5] = {};
+        double a1[5] = {}, a2[5] = {};
+        double z1[5] = {}, z2[5] = {};
     };
 
     // --------------------------------------------------------------------------
@@ -2290,7 +2490,7 @@ namespace VintageAmpDSP
 } // namespace VintageAmpDSP
 
 // ==============================================================================
-// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.0)
+// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.1)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessor : public juce::AudioProcessor
 {
@@ -3440,7 +3640,7 @@ public:
 };
 
 // ==============================================================================
-// '78 SILVERFACE COMBO AMP UI EDITOR v9.0 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
+// '78 SILVERFACE COMBO AMP UI EDITOR v9.1 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
 // Upper Tolex Shell + Brushed Aluminum Silverface Plate + Blue-Fleck Silver Grille
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessorEditor : public juce::AudioProcessorEditor,
