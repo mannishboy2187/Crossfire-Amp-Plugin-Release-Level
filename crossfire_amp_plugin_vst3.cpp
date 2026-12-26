@@ -15,7 +15,7 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - STUDIO ANALOG REALISM EDITION (v9.2 — AUTHENTIC SUPER BREAKUP & PEDAL PLATFORM)
+// CROSSFIRE AMP PLUGIN - STUDIO ANALOG REALISM EDITION (v9.3 — VOLTAGE-TRUE HARDWARE PEDAL & SUPER REVERB PHYSICS)
 // Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
 //                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
 //
@@ -266,7 +266,7 @@ namespace VintageAmpDSP
     // stay well under 0.94 (0 ceiling hits!) while Master 8..10 delivers full loud studio drive.
     inline double computeMasterGain(double masterDial) noexcept
     {
-        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.38;
+        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.36;
     }
 
     // --------------------------------------------------------------------------
@@ -545,7 +545,7 @@ namespace VintageAmpDSP
             chargeCoeff    = std::clamp(baseChargeRate * (0.65 + 2.4 * gridBlockWeight), 1.0e-6, 0.25);
             dischargeCoeff = std::clamp(baseDischargeRate, 1.0e-7, 0.05);
 
-            const double newBiasRatio = -std::clamp(asymmetry * 0.85, 0.0, 0.36);
+            const double newBiasRatio = -std::clamp(asymmetry * 1.35, 0.0, 0.44);
             if (newBiasRatio != cachedBiasRatio)
             {
                 cachedBiasRatio = newBiasRatio;
@@ -594,21 +594,23 @@ namespace VintageAmpDSP
             shelfLpState = shLp + vSh;
             const double shapedIn = acIn * shelfLowGain + (acIn - shLp) * shelfHighDiff;
 
-            // 3. Exact Analytical ZDF Forward Grid Conduction + Dynamic Cathode Bias Shift (Rk//Ck)
+            // 3. Exact Analytical ZDF Forward Grid Conduction + Gentle Fender Rk//Ck Cathode Shift
+            //    Note: On real AB763/Silverface amps, V2B's grid is DC-grounded via the 1M Volume pot
+            //    so grid blocking is gently bounded (<= 0.22*rail) — NEVER chokes or inverts a cranked TS!
             const double vin         = shapedIn * drive;
             const double effHeadroom = plateHeadroom * rail;
-            const double vTarget     = vin - (enableBlocking ? gridCapV : 0.0) - cathBiasV * (effHeadroom * 0.20);
+            const double vTarget     = vin - (enableBlocking ? gridCapV : 0.0) - cathBiasV * (effHeadroom * 0.09);
             const double vth         = gridThreshold * rail;
             const double u           = vTarget - vth;
             const double vgZero      = zdfC2 * (std::sqrt(vth * vth + zdfKEps) - vth);
             const double vg          = vth + zdfC1 * u - zdfC2 * std::sqrt(u * u + zdfKEps) + vgZero;
 
-            // 4. Grid Blocking (only on capacitor-coupled stages V2B / V4B; disabled on Direct-Grid V2A!)
+            // 4. Gentle Self-Limiting Grid Blocking (V2B/V4B only; disabled on Direct-Grid V2A!)
             if (enableBlocking)
             {
                 const double ig = (vTarget > vg) ? (vTarget - vg) : 0.0;
-                gridCapV += chargeCoeff * ig - dischargeCoeff * gridCapV;
-                const double maxCap = 1.25 * rail;
+                gridCapV += (chargeCoeff * 0.32) * ig - (dischargeCoeff * 1.65) * gridCapV;
+                const double maxCap = 0.16 * rail;
                 if (gridCapV < 0.0) gridCapV = 0.0;
                 else if (gridCapV > maxCap) gridCapV = maxCap;
             }
@@ -617,24 +619,30 @@ namespace VintageAmpDSP
                 gridCapV = 0.0;
             }
 
-            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (ADAA-1 LUT, unity small-signal slope)
-            const double vNorm       = vg * invPlateHeadroom * invRail;
-            const double dynBias     = biasRatio - cathBiasV * 0.14;
-            const double plateIn     = vNorm + dynBias;
-            const double plateOut    = (effHeadroom * invSech2Bias)
-                                     * (plateSat.process(plateIn, lut) - biasOffset);
+            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (ADAA-1 LUT, Zero-Centered Dynamic Bias!)
+            const double vNorm         = vg * invPlateHeadroom * invRail;
+            const double dynBias       = biasRatio - cathBiasV * 0.09;
+            const double dynBiasOffset = AdaaTanhLUT::evalTanh(dynBias, lut);
+            const double plateIn       = vNorm + dynBias;
+            const double plateOut      = (effHeadroom * invSech2Bias)
+                                       * (plateSat.process(plateIn, lut) - dynBiasOffset);
 
-            // Update Dynamic Cathode Cap Shift & Dynamic Miller Opening Envelopes
-            const double cathTarget  = std::clamp(std::max(0.0, vNorm - 0.36) * 0.22, 0.0, 0.16);
-            const double cathC       = (cathTarget > cathBiasV) ? cathAtk : cathRel;
+            // Update Dynamic Cathode Cap Shift (Rk//Ck touch bloom; self-limited so TS drive never starves)
+            const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.42) * 0.14, 0.0, 0.10);
+            const double cathC      = (cathTarget > cathBiasV) ? cathAtk : cathRel;
             cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
 
-            const double satAmt = std::clamp(vNorm * vNorm * 0.55, 0.0, 1.0);
-            const double milC   = (satAmt > millerEnv) ? milAtk : milRel;
-            millerEnv = milC * millerEnv + (1.0 - milC) * satAmt;
+            // Physically accurate Dynamic Miller:
+            //   - Opens up on pick attack / moderate saturation (vNorm ~ 0.4..1.5) for crisp edge
+            //   - Gently rolls back under extreme positive grid conduction (R_source // R_grid damping)
+            //     so a maxed hardware Tube Screamer sounds liquid & velvety instead of fizzy!
+            const double v2 = vNorm * vNorm;
+            const double millerTarget = std::clamp((v2 * 0.70) / (1.0 + 0.28 * v2 * v2) - 0.18 * std::max(0.0, vNorm - 1.6), -0.35, 1.0);
+            const double milC         = (millerTarget > millerEnv) ? milAtk : milRel;
+            millerEnv = milC * millerEnv + (1.0 - milC) * millerTarget;
 
-            // 6. Dynamic Per-Stage Miller Capacitance LPF (opens up during saturation for crisp pick attack!)
-            const double dynMillerG = millerG + millerEnv * (millerGHi - millerG);
+            // 6. Dynamic Per-Stage Miller Capacitance LPF
+            const double dynMillerG = std::clamp(millerG + millerEnv * (millerGHi - millerG), millerG * 0.72, millerGHi);
             const double vMil       = (plateOut - millerLpState) * dynMillerG;
             const double out        = vMil + millerLpState;
             millerLpState = out + vMil;
@@ -829,7 +837,7 @@ namespace VintageAmpDSP
             tSvfClp = d0 / std::max(w0 * w0, 1e-6);
 
             // Calibrated unity makeup so V2A->ToneStack->Volume feeds V2B with authentic studio headroom
-            constexpr double kMakeupGain = 26.5;
+            constexpr double kMakeupGain = 24.5;
             tGainInf = (b3 * invA3) * kMakeupGain;
 
             if (snap)
@@ -924,7 +932,7 @@ namespace VintageAmpDSP
                 lastMod    = crossfireMod;
 
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
-                const double taperExp = crossfireMod ? 1.82 : 1.92;
+                const double taperExp = crossfireMod ? 1.80 : 1.84;
                 const double alpha = 0.03 + 0.97 * std::pow(vClamped, taperExp);
 
                 constexpr double Rp = 1000000.0;
@@ -1420,7 +1428,7 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 1.46 : 1.60;
+            const double piBase   = crossfireMod ? 1.62 : 1.68;
             const double mismatch = crossfireMod ? 0.0040 : 0.0175;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
@@ -1430,7 +1438,7 @@ namespace VintageAmpDSP
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
             // High-headroom 70W UL 6L6GC power stage (tight B+1/B+2 tracking)
-            const double ulScale = crossfireMod ? 1.34 : 1.48;
+            const double ulScale = crossfireMod ? 1.54 : 1.60;
             rc.pwrSupplyScale = ulScale * (0.72 * b1 + 0.28 * b2);
             rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
 
@@ -1464,11 +1472,11 @@ namespace VintageAmpDSP
 
             // 4. C2-Smooth AdaaLinearKnee + C-inf Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap
             const double ulLocalBeta   = currentMod ? 0.11 : 0.16;
-            const double openLoopDrive = currentMod ? 2.48 : 2.32;
+            const double openLoopDrive = currentMod ? 2.40 : 2.34;
             const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
             const double sc            = tubeDrive * rc.invPwrSupply;
 
-            const double kneeT    = currentMod ? 0.14 : 0.25;
+            const double kneeT    = currentMod ? 0.16 : 0.24;
             const double kPosGain = currentMod ? 1.085 : 1.040;
             const double kNegGain = currentMod ? 0.925 : 0.965;
 
@@ -1542,25 +1550,9 @@ namespace VintageAmpDSP
             outDcState = dcLp + vDcOut;
             const double out = (loadedOut - dcLp) * modLevelMatch;
 
-            if (!cabSimOn)
-                return out;
-
-            // 9. Tight Oversampled Speaker Magnetic Compression & ADAA-LUT Cone Excursion
-            const double absOut = std::abs(out);
-            coneEnv += ((absOut > coneEnv) ? ctsAttackAlpha : ctsReleaseAlpha) * (absOut - coneEnv);
-
-            const double compDepth = currentMod ? 0.080 : 0.110;
-            const double s = out / (1.0 + compDepth * coneEnv);
-
-            const double vLow = (s - lowSplitState) * lowSplitG;
-            const double lowPart = vLow + lowSplitState;
-            lowSplitState = lowPart + vLow;
-            const double highPart = s - lowPart;
-
-            const double excDrive    = currentMod ? 1.05 : 1.08;
-            const double invExcDrive = 1.0 / excDrive;
-            const double lowSoft     = coneSat.process(lowPart * excDrive, lut) * invExcDrive;
-            return lowSoft + highPart;
+            // Speaker physics consolidated cleanly in DynamicSpeakerStage (eliminates double-compression on pedals!)
+            (void)cabSimOn;
+            return out;
         }
 
     private:
@@ -1570,7 +1562,7 @@ namespace VintageAmpDSP
             const double indGainDb = crossfireMod ? 0.85 : 0.75;
 
             // Precisely matched Stock <-> Cesar Diaz Mod clean loudness (+/-0.5 dB!)
-            modLevelMatch = crossfireMod ? 0.76 : 0.92;
+            modLevelMatch = crossfireMod ? 0.72 : 0.92;
 
             calcRlPeaking(0, 102.0,  2.7, resGainDb);
             calcRlPeaking(1, 2900.0, 1.2, indGainDb);
@@ -1996,8 +1988,8 @@ namespace VintageAmpDSP
         inline double processPreIrNonlinear(double x, bool crossfireMod) noexcept
         {
             if (!std::isfinite(x)) return 0.0;
-            const double thermDepth   = crossfireMod ? 0.075 : 0.110;
-            const double duffingDepth = crossfireMod ? 0.065 : 0.100;
+            const double thermDepth   = crossfireMod ? 0.055 : 0.080;
+            const double duffingDepth = crossfireMod ? 0.055 : 0.085;
 
             // 1. Voice-Coil Thermal Compression (120ms attack / 900ms release)
             const double pwr = std::min(2.0, x * x);
@@ -2025,12 +2017,12 @@ namespace VintageAmpDSP
             const auto* lut = AdaaTanhLUT::getTable();
             const double midDrv  = midBand * 0.78;
             const double midHarm = coneMidSat.process(midDrv + 0.085 * midDrv * midDrv, lut) * (1.0 / 0.78) - midBand;
-            mech += midHarm * (crossfireMod ? 0.14 : 0.19);
+            mech += midHarm * (crossfireMod ? 0.11 : 0.15);
 
             // 4. Dynamic Voice-Coil Inductance (Le) HF Rounding under Heavy Speaker Excursion
             const double absX = std::abs(mech);
             excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
-            const double leMod = std::clamp(excursionEnv * 0.45, 0.0, 1.0);
+            const double leMod = std::clamp(excursionEnv * 0.34, 0.0, 1.0);
             const double leG   = leGOpen + leMod * (leGClosed - leGOpen);
             const double vLe   = (mech - leState) * leG;
             const double out   = vLe + leState;
@@ -2490,7 +2482,7 @@ namespace VintageAmpDSP
 } // namespace VintageAmpDSP
 
 // ==============================================================================
-// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.2)
+// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.3)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessor : public juce::AudioProcessor
 {
@@ -3017,44 +3009,44 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.2):
-                    //   V2A: Direct-Grid High-Headroom Pedal Platform (takes TS/Fuzz effortlessly!)
-                    //   V2B: Authentic 2.7k//0.68uF (86.7 Hz punch) -> sings explosively past VOL 6.5!
+                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.3 Voltage-True Hardware-Pedal Cascade):
+                    //   V2A: Direct-Grid 100k Diaz stopper — crystal on Strat, velvety grid-rounding on cranked TS!
+                    //   V2B: 2.7k//0.68uF (86.7 Hz) warm H2 compression -> feeds V4B/PI/6L6 monotonically without choking!
                     //   V4B: 1.5k//25uF + V1-pulled reduced channel-mix loading
                     v2aPreamp[ch].setCathodeShelf(2.36, 0.92, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(15500.0);
-                    v2aPreamp[ch].setHeadroom(3.00, 1.95, false);
-                    v2aPreamp[ch].setParameters(1.20, 0.13, 0.08);
+                    v2aPreamp[ch].setMillerCutoff(14500.0);
+                    v2aPreamp[ch].setHeadroom(2.40, 1.32, false);
+                    v2aPreamp[ch].setParameters(1.18, 0.16, 0.10);
 
                     v2bRecovery[ch].setCathodeShelf(86.7, 0.68, 1.14);
-                    v2bRecovery[ch].setMillerCutoff(14500.0);
-                    v2bRecovery[ch].setHeadroom(1.28, 0.64, true);
-                    v2bRecovery[ch].setParameters(2.35, 0.25, 0.14);
+                    v2bRecovery[ch].setMillerCutoff(13800.0);
+                    v2bRecovery[ch].setHeadroom(1.70, 0.96, true);
+                    v2bRecovery[ch].setParameters(2.22, 0.28, 0.09);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(14000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.40, 0.74, true);
-                    v4bReverbRecovery[ch].setParameters(1.72, 0.21, 0.11);
+                    v4bReverbRecovery[ch].setMillerCutoff(13500.0);
+                    v4bReverbRecovery[ch].setHeadroom(1.88, 1.10, true);
+                    v4bReverbRecovery[ch].setParameters(1.62, 0.24, 0.07);
                 }
                 else
                 {
-                    // '78 Silverface 70W Ultralinear Stock (v9.2):
-                    //   V2A: Direct-Grid High-Headroom Pedal Platform (NO coupling-cap choking!)
-                    //   V2B/V4B: Crystal clean 1..5 -> Magic 6 edge -> Explosive blues-rock overdrive past 7!
+                    // '78 Silverface 70W Ultralinear Stock (v9.3 Voltage-True Hardware-Pedal Cascade):
+                    //   V2A: Direct-Grid 34k stopper — sparkling Strat clean, smooth non-blocking TS rounding!
+                    //   V2B/V4B: Authentic H2-rich Super Reverb breakup past VOL 7 + wide-open pedal surge into PI/6L6!
                     v2aPreamp[ch].setCathodeShelf(4.24, 0.92, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(17500.0);
-                    v2aPreamp[ch].setHeadroom(3.30, 2.25, false);
-                    v2aPreamp[ch].setParameters(1.16, 0.10, 0.06);
+                    v2aPreamp[ch].setMillerCutoff(16000.0);
+                    v2aPreamp[ch].setHeadroom(2.65, 1.52, false);
+                    v2aPreamp[ch].setParameters(1.16, 0.13, 0.08);
 
                     v2bRecovery[ch].setCathodeShelf(4.24, 0.88, 1.00);
-                    v2bRecovery[ch].setMillerCutoff(16000.0);
-                    v2bRecovery[ch].setHeadroom(1.42, 0.74, true);
-                    v2bRecovery[ch].setParameters(2.08, 0.20, 0.12);
+                    v2bRecovery[ch].setMillerCutoff(14800.0);
+                    v2bRecovery[ch].setHeadroom(1.68, 0.98, true);
+                    v2bRecovery[ch].setParameters(2.14, 0.25, 0.08);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(15000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.50, 0.80, true);
-                    v4bReverbRecovery[ch].setParameters(1.58, 0.18, 0.10);
+                    v4bReverbRecovery[ch].setMillerCutoff(14200.0);
+                    v4bReverbRecovery[ch].setHeadroom(1.82, 1.10, true);
+                    v4bReverbRecovery[ch].setParameters(1.60, 0.22, 0.07);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
@@ -3640,7 +3632,7 @@ public:
 };
 
 // ==============================================================================
-// '78 SILVERFACE COMBO AMP UI EDITOR v9.2 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
+// '78 SILVERFACE COMBO AMP UI EDITOR v9.3 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
 // Upper Tolex Shell + Brushed Aluminum Silverface Plate + Blue-Fleck Silver Grille
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessorEditor : public juce::AudioProcessorEditor,
