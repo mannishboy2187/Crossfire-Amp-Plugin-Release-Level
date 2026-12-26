@@ -15,7 +15,7 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - STUDIO ANALOG REALISM EDITION (v9.1 — MK VII + ANALOG REALISM PACK)
+// CROSSFIRE AMP PLUGIN - STUDIO ANALOG REALISM EDITION (v9.2 — AUTHENTIC SUPER BREAKUP & PEDAL PLATFORM)
 // Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
 //                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
 //
@@ -266,7 +266,7 @@ namespace VintageAmpDSP
     // stay well under 0.94 (0 ceiling hits!) while Master 8..10 delivers full loud studio drive.
     inline double computeMasterGain(double masterDial) noexcept
     {
-        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.46;
+        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.38;
     }
 
     // --------------------------------------------------------------------------
@@ -829,7 +829,7 @@ namespace VintageAmpDSP
             tSvfClp = d0 / std::max(w0 * w0, 1e-6);
 
             // Calibrated unity makeup so V2A->ToneStack->Volume feeds V2B with authentic studio headroom
-            constexpr double kMakeupGain = 17.5;
+            constexpr double kMakeupGain = 26.5;
             tGainInf = (b3 * invA3) * kMakeupGain;
 
             if (snap)
@@ -924,7 +924,7 @@ namespace VintageAmpDSP
                 lastMod    = crossfireMod;
 
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
-                const double taperExp = crossfireMod ? 1.72 : 1.80;
+                const double taperExp = crossfireMod ? 1.82 : 1.92;
                 const double alpha = 0.03 + 0.97 * std::pow(vClamped, taperExp);
 
                 constexpr double Rp = 1000000.0;
@@ -1420,7 +1420,7 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 2.15 : 2.35;
+            const double piBase   = crossfireMod ? 1.46 : 1.60;
             const double mismatch = crossfireMod ? 0.0040 : 0.0175;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
@@ -1430,7 +1430,7 @@ namespace VintageAmpDSP
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
             // High-headroom 70W UL 6L6GC power stage (tight B+1/B+2 tracking)
-            const double ulScale = crossfireMod ? 1.85 : 2.15;
+            const double ulScale = crossfireMod ? 1.34 : 1.48;
             rc.pwrSupplyScale = ulScale * (0.72 * b1 + 0.28 * b2);
             rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
 
@@ -1464,11 +1464,11 @@ namespace VintageAmpDSP
 
             // 4. C2-Smooth AdaaLinearKnee + C-inf Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap
             const double ulLocalBeta   = currentMod ? 0.11 : 0.16;
-            const double openLoopDrive = currentMod ? 2.15 : 1.98;
+            const double openLoopDrive = currentMod ? 2.48 : 2.32;
             const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
             const double sc            = tubeDrive * rc.invPwrSupply;
 
-            const double kneeT    = currentMod ? 0.24 : 0.44;
+            const double kneeT    = currentMod ? 0.14 : 0.25;
             const double kPosGain = currentMod ? 1.085 : 1.040;
             const double kNegGain = currentMod ? 0.925 : 0.965;
 
@@ -1570,7 +1570,7 @@ namespace VintageAmpDSP
             const double indGainDb = crossfireMod ? 0.85 : 0.75;
 
             // Precisely matched Stock <-> Cesar Diaz Mod clean loudness (+/-0.5 dB!)
-            modLevelMatch = crossfireMod ? 0.50 : 1.00;
+            modLevelMatch = crossfireMod ? 0.76 : 0.92;
 
             calcRlPeaking(0, 102.0,  2.7, resGainDb);
             calcRlPeaking(1, 2900.0, 1.2, indGainDb);
@@ -2490,7 +2490,7 @@ namespace VintageAmpDSP
 } // namespace VintageAmpDSP
 
 // ==============================================================================
-// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.1)
+// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.2)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessor : public juce::AudioProcessor
 {
@@ -3017,44 +3017,44 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.0 Upgraded):
-                    //   V2A: Direct-Grid Pedal Platform (NO coupling-cap blocking! 2.7k//25uF)
-                    //   V2B: Authentic 2.7k//0.68uF (86.7 Hz corner -> tight punch without thin low-E!)
+                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.2):
+                    //   V2A: Direct-Grid High-Headroom Pedal Platform (takes TS/Fuzz effortlessly!)
+                    //   V2B: Authentic 2.7k//0.68uF (86.7 Hz punch) -> sings explosively past VOL 6.5!
                     //   V4B: 1.5k//25uF + V1-pulled reduced channel-mix loading
                     v2aPreamp[ch].setCathodeShelf(2.36, 0.92, 1.00);
                     v2aPreamp[ch].setMillerCutoff(15500.0);
-                    v2aPreamp[ch].setHeadroom(2.80, 1.80, false);
-                    v2aPreamp[ch].setParameters(1.22, 0.14, 0.08);
+                    v2aPreamp[ch].setHeadroom(3.00, 1.95, false);
+                    v2aPreamp[ch].setParameters(1.20, 0.13, 0.08);
 
                     v2bRecovery[ch].setCathodeShelf(86.7, 0.68, 1.14);
                     v2bRecovery[ch].setMillerCutoff(14500.0);
-                    v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
-                    v2bRecovery[ch].setParameters(2.15, 0.24, 0.14);
+                    v2bRecovery[ch].setHeadroom(1.28, 0.64, true);
+                    v2bRecovery[ch].setParameters(2.35, 0.25, 0.14);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(14000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.55, 0.85, true);
-                    v4bReverbRecovery[ch].setParameters(1.56, 0.20, 0.11);
+                    v4bReverbRecovery[ch].setHeadroom(1.40, 0.74, true);
+                    v4bReverbRecovery[ch].setParameters(1.72, 0.21, 0.11);
                 }
                 else
                 {
-                    // '78 Silverface 70W Ultralinear Stock (v9.0 Upgraded):
-                    //   V2A: Direct-Grid High-Headroom Pedal Platform (NO coupling-cap blocking!)
-                    //   V2B/V4B: Glassy, sparkling, percussive Silverface clean -> musical bark
+                    // '78 Silverface 70W Ultralinear Stock (v9.2):
+                    //   V2A: Direct-Grid High-Headroom Pedal Platform (NO coupling-cap choking!)
+                    //   V2B/V4B: Crystal clean 1..5 -> Magic 6 edge -> Explosive blues-rock overdrive past 7!
                     v2aPreamp[ch].setCathodeShelf(4.24, 0.92, 1.00);
                     v2aPreamp[ch].setMillerCutoff(17500.0);
-                    v2aPreamp[ch].setHeadroom(3.25, 2.15, false);
-                    v2aPreamp[ch].setParameters(1.12, 0.10, 0.06);
+                    v2aPreamp[ch].setHeadroom(3.30, 2.25, false);
+                    v2aPreamp[ch].setParameters(1.16, 0.10, 0.06);
 
                     v2bRecovery[ch].setCathodeShelf(4.24, 0.88, 1.00);
                     v2bRecovery[ch].setMillerCutoff(16000.0);
-                    v2bRecovery[ch].setHeadroom(1.78, 0.95, true);
-                    v2bRecovery[ch].setParameters(1.75, 0.16, 0.10);
+                    v2bRecovery[ch].setHeadroom(1.42, 0.74, true);
+                    v2bRecovery[ch].setParameters(2.08, 0.20, 0.12);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(15000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.90, 1.05, true);
-                    v4bReverbRecovery[ch].setParameters(1.38, 0.14, 0.08);
+                    v4bReverbRecovery[ch].setHeadroom(1.50, 0.80, true);
+                    v4bReverbRecovery[ch].setParameters(1.58, 0.18, 0.10);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
@@ -3640,7 +3640,7 @@ public:
 };
 
 // ==============================================================================
-// '78 SILVERFACE COMBO AMP UI EDITOR v9.1 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
+// '78 SILVERFACE COMBO AMP UI EDITOR v9.2 (880x345, 2X SUPERSAMPLED CACHE, ZERO IDLE CPU)
 // Upper Tolex Shell + Brushed Aluminum Silverface Plate + Blue-Fleck Silver Grille
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessorEditor : public juce::AudioProcessorEditor,
