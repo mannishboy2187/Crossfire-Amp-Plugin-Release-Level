@@ -381,7 +381,7 @@ namespace VintageAmpDSP
         void prepare(double sampleRate)
         {
             fs = std::max(8000.0, sampleRate);
-            constexpr double cMiller = 120e-12;
+            constexpr double cMiller = 82e-12;
             const double w34k  = 1.0 / (34000.0  * cMiller);
             const double w100k = 1.0 / (100000.0 * cMiller);
             const double k34   = std::tan(std::min(w34k  / (2.0 * fs), 1.45));
@@ -531,11 +531,11 @@ namespace VintageAmpDSP
         {
             drive = driveAmount;
 
-            const double kCond = std::clamp(0.40 + 1.05 * gridBlockWeight, 0.25, 0.85);
+const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
             if (kCond != cachedGridCond)
             {
                 cachedGridCond = kCond;
-                constexpr double eps = 0.025;
+                constexpr double eps = 0.006;
                 const double invOnePlusK = 1.0 / (1.0 + kCond);
                 zdfC1   = (1.0 + 0.5 * kCond) * invOnePlusK;
                 zdfC2   = (0.5 * kCond) * invOnePlusK;
@@ -550,8 +550,28 @@ namespace VintageAmpDSP
             {
                 cachedBiasRatio = newBiasRatio;
                 biasRatio       = newBiasRatio;
-                biasOffset      = std::tanh(biasRatio);
-                invSech2Bias    = 1.0 / std::max(0.25, 1.0 - biasOffset * biasOffset);
+            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4: AdaaLinearKnee)
+            constexpr double kTriodeKnee = 0.28;
+            const double vNorm         = vg * invPlateHeadroom * invRail;
+            const double dynBias       = biasRatio - cathBiasV * 0.09;
+            const double dynBiasOffset = AdaaLinearKnee::eval(dynBias, kTriodeKnee, lut);
+            const double plateIn       = vNorm + dynBias;
+            const double plateOut      = (effHeadroom * invSech2Bias)
+                                       * (plateSat.process(plateIn, kTriodeKnee, lut) - dynBiasOffset);
+
+            // Update Dynamic Cathode Cap Shift
+            const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.42) * 0.14, 0.0, 0.10);
+            const double cathC      = (cathTarget > cathBiasV) ? cathAtk : cathRel;
+            cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
+
+            // v9.4 Dynamic Miller: 강피킹/페달 구동 시 고역 역닫힘 제거
+            const double v2 = vNorm * vNorm;
+            const double millerTarget = std::clamp((v2 * 0.85) / (1.0 + 0.12 * v2), 0.0, 1.0);
+            const double milC         = (millerTarget > millerEnv) ? milAtk : milRel;
+            millerEnv = milC * millerEnv + (1.0 - milC) * millerTarget;
+
+            // 6. Dynamic Per-Stage Miller Capacitance LPF
+            const double dynMillerG = std::clamp(millerG + millerEnv * (millerGHi - millerG), millerG, millerGHi);
             }
         }
 
@@ -686,7 +706,7 @@ namespace VintageAmpDSP
         double gridCapV      = 0.0;
 
         double drive = 1.15;
-        AdAaSymSat plateSat;
+        AdaaLinearKnee plateSat;
     };
 
     // --------------------------------------------------------------------------
@@ -1461,27 +1481,27 @@ namespace VintageAmpDSP
             piHpState = piLp + vPi;
             const double piCoupled = x - piLp;
 
-            // 2. Closed-Loop Global Negative Feedback (Tight 70W 2-ohm UL damping)
-            const double nfbBeta = currentMod ? 0.28 : 0.36;
+            // 2. Closed-Loop Global Negative Feedback
+            const double nfbBeta = currentMod ? 0.22 : 0.29;
 
-            // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
+            // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI
             const double piDiff = piCoupled - nfbBeta * nfbState;
             const double ltpP = rc.ltpPHeadroom * ltpSatP.process(( piDiff + rc.ltpBiasP) * rc.invLtpP, lut);
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. C2-Smooth AdaaLinearKnee + C-inf Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap
-            const double ulLocalBeta   = currentMod ? 0.11 : 0.16;
-            const double openLoopDrive = currentMod ? 2.40 : 2.34;
+            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull
+            const double ulLocalBeta   = currentMod ? 0.08 : 0.13;
+            const double openLoopDrive = currentMod ? 2.26 : 2.20;
             const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
             const double sc            = tubeDrive * rc.invPwrSupply;
 
-            const double kneeT    = currentMod ? 0.16 : 0.24;
-            const double kPosGain = currentMod ? 1.085 : 1.040;
-            const double kNegGain = currentMod ? 0.925 : 0.965;
+            const double kneeT    = currentMod ? 0.32 : 0.38;
+            const double kPosGain = currentMod ? 1.090 : 1.045;
+            const double kNegGain = currentMod ? 0.920 : 0.960;
 
-            constexpr double kAbOverlapSq = 0.16;
-            constexpr double kIdleHalf    = 0.20;
+            constexpr double kAbOverlapSq = 0.032;
+            constexpr double kIdleHalf    = 0.0894427191;
             const double kBiasDc = AdaaLinearKnee::eval(kIdleHalf * kPosGain, kneeT, lut)
                                  - AdaaLinearKnee::eval(kIdleHalf * kNegGain, kneeT, lut);
             const double rad  = std::sqrt(sc * sc + kAbOverlapSq);
@@ -1927,22 +1947,22 @@ namespace VintageAmpDSP
             coneMidLpG = kMidHi / (1.0 + kMidHi);
             coneMidHpG = kMidLo / (1.0 + kMidLo);
 
-            const double kLeHi = std::tan(std::min(kPi * std::min(10400.0, fs * 0.42) / fs, 1.45));
-            const double kLeLo = std::tan(std::min(kPi * std::min(6500.0,  fs * 0.36) / fs, 1.45));
+            const double kLeHi = std::tan(std::min(kPi * std::min(13500.0, fs * 0.43) / fs, 1.45));
+            const double kLeLo = std::tan(std::min(kPi * std::min(9200.0,  fs * 0.40) / fs, 1.45));
             leGOpen   = kLeHi / (1.0 + kLeHi);
             leGClosed = kLeLo / (1.0 + kLeLo);
             excAtk = 1.0 - std::exp(-1.0 / std::max(1.0, 0.010 * fs));
             excRel = 1.0 - std::exp(-1.0 / std::max(1.0, 0.080 * fs));
 
-            // Post-IR Studio Console Conditioner + Transformer Mic Preamp (Neve/API Iron + Air)
+            // Post-IR Studio Console Conditioner + Transformer Mic Preamp (v9.4)
             const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
             ironLpG = kIron / (1.0 + kIron);
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
-            calcHighPass(0, 52.0, 0.7071);      // Clean console subsonic HPF
-            calcPeaking(1, 285.0, 1.25, -1.20); // Tames open-back 4x10 low-mid boxiness
-            calcLowPass(2, 8400.0, 0.65);       // Zero ultrasonic fizz under heavy drive
+            calcHighPass(0, 50.0, 0.7071);      // Clean console subsonic HPF (52.0 -> 50.0 Hz)
+            calcPeaking(1, 285.0, 1.25, -0.65); // 마지막 게인값만 -1.20 dB -> -0.65 dB
+            calcLowPass(2, 10800.0, 0.62);      // 컷오프 8400.0 -> 10800.0 Hz, Q값 0.65 -> 0.62
             calcPeaking(3, 110.0, 0.85, +0.55); // Console output transformer low-end weight
             calcHighShelf(4, 10200.0, 0.65, +1.10); // Silky studio console air sheen
 
@@ -2015,14 +2035,13 @@ namespace VintageAmpDSP
             const double midBand = ml - mh;
 
             const auto* lut = AdaaTanhLUT::getTable();
-            const double midDrv  = midBand * 0.78;
-            const double midHarm = coneMidSat.process(midDrv + 0.085 * midDrv * midDrv, lut) * (1.0 / 0.78) - midBand;
-            mech += midHarm * (crossfireMod ? 0.11 : 0.15);
+            const double midDrv  = midBand * 1.05;
+            const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * midDrv, lut) * (1.0 / 1.05) - midBand;
+            mech += midHarm * (crossfireMod ? 0.15 : 0.19);
 
-            // 4. Dynamic Voice-Coil Inductance (Le) HF Rounding under Heavy Speaker Excursion
             const double absX = std::abs(mech);
             excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
-            const double leMod = std::clamp(excursionEnv * 0.34, 0.0, 1.0);
+            const double leMod = std::clamp(excursionEnv * 0.22, 0.0, 1.0);
             const double leG   = leGOpen + leMod * (leGClosed - leGOpen);
             const double vLe   = (mech - leState) * leG;
             const double out   = vLe + leState;
@@ -3009,44 +3028,37 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.3 Voltage-True Hardware-Pedal Cascade):
-                    //   V2A: Direct-Grid 100k Diaz stopper — crystal on Strat, velvety grid-rounding on cranked TS!
-                    //   V2B: 2.7k//0.68uF (86.7 Hz) warm H2 compression -> feeds V4B/PI/6L6 monotonically without choking!
-                    //   V4B: 1.5k//25uF + V1-pulled reduced channel-mix loading
                     v2aPreamp[ch].setCathodeShelf(2.36, 0.92, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(14500.0);
-                    v2aPreamp[ch].setHeadroom(2.40, 1.32, false);
-                    v2aPreamp[ch].setParameters(1.18, 0.16, 0.10);
+                    v2aPreamp[ch].setMillerCutoff(22000.0);
+                    v2aPreamp[ch].setHeadroom(2.40, 1.28, false);
+                    v2aPreamp[ch].setParameters(1.18, 0.17, 0.13);
 
                     v2bRecovery[ch].setCathodeShelf(86.7, 0.68, 1.14);
-                    v2bRecovery[ch].setMillerCutoff(13800.0);
-                    v2bRecovery[ch].setHeadroom(1.70, 0.96, true);
-                    v2bRecovery[ch].setParameters(2.22, 0.28, 0.09);
+                    v2bRecovery[ch].setMillerCutoff(21000.0);
+                    v2bRecovery[ch].setHeadroom(1.68, 0.92, true);
+                    v2bRecovery[ch].setParameters(2.22, 0.28, 0.14);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(13500.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.88, 1.10, true);
-                    v4bReverbRecovery[ch].setParameters(1.62, 0.24, 0.07);
+                    v4bReverbRecovery[ch].setMillerCutoff(20000.0);
+                    v4bReverbRecovery[ch].setHeadroom(1.86, 1.06, true);
+                    v4bReverbRecovery[ch].setParameters(1.62, 0.24, 0.11);
                 }
                 else
                 {
-                    // '78 Silverface 70W Ultralinear Stock (v9.3 Voltage-True Hardware-Pedal Cascade):
-                    //   V2A: Direct-Grid 34k stopper — sparkling Strat clean, smooth non-blocking TS rounding!
-                    //   V2B/V4B: Authentic H2-rich Super Reverb breakup past VOL 7 + wide-open pedal surge into PI/6L6!
                     v2aPreamp[ch].setCathodeShelf(4.24, 0.92, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(16000.0);
-                    v2aPreamp[ch].setHeadroom(2.65, 1.52, false);
-                    v2aPreamp[ch].setParameters(1.16, 0.13, 0.08);
+                    v2aPreamp[ch].setMillerCutoff(25000.0);
+                    v2aPreamp[ch].setHeadroom(2.65, 1.48, false);
+                    v2aPreamp[ch].setParameters(1.16, 0.14, 0.11);
 
                     v2bRecovery[ch].setCathodeShelf(4.24, 0.88, 1.00);
-                    v2bRecovery[ch].setMillerCutoff(14800.0);
-                    v2bRecovery[ch].setHeadroom(1.68, 0.98, true);
-                    v2bRecovery[ch].setParameters(2.14, 0.25, 0.08);
+                    v2bRecovery[ch].setMillerCutoff(23500.0);
+                    v2bRecovery[ch].setHeadroom(1.66, 0.94, true);
+                    v2bRecovery[ch].setParameters(2.14, 0.25, 0.12);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(14200.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.82, 1.10, true);
-                    v4bReverbRecovery[ch].setParameters(1.60, 0.22, 0.07);
+                    v4bReverbRecovery[ch].setMillerCutoff(22500.0);
+                    v4bReverbRecovery[ch].setHeadroom(1.80, 1.06, true);
+                    v4bReverbRecovery[ch].setParameters(1.60, 0.22, 0.10);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
