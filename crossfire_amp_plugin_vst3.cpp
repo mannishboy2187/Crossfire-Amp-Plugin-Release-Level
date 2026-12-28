@@ -462,6 +462,7 @@ namespace VintageAmpDSP
     //   - Strict NaN/Inf protection.
     // --------------------------------------------------------------------------
     class TriodeStageZDF
+    class TriodeStageZDF
     {
     public:
         void prepare(double sampleRate)
@@ -531,7 +532,8 @@ namespace VintageAmpDSP
         {
             drive = driveAmount;
 
-const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
+            // v9.4: 더 단단하고 날선 12AX7 순방향 그리드 전도 니 (까슬한 3/5차 배음 복원)
+            const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
             if (kCond != cachedGridCond)
             {
                 cachedGridCond = kCond;
@@ -550,28 +552,20 @@ const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
             {
                 cachedBiasRatio = newBiasRatio;
                 biasRatio       = newBiasRatio;
-            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4: AdaaLinearKnee)
-            constexpr double kTriodeKnee = 0.28;
-            const double vNorm         = vg * invPlateHeadroom * invRail;
-            const double dynBias       = biasRatio - cathBiasV * 0.09;
-            const double dynBiasOffset = AdaaLinearKnee::eval(dynBias, kTriodeKnee, lut);
-            const double plateIn       = vNorm + dynBias;
-            const double plateOut      = (effHeadroom * invSech2Bias)
-                                       * (plateSat.process(plateIn, kTriodeKnee, lut) - dynBiasOffset);
-
-            // Update Dynamic Cathode Cap Shift
-            const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.42) * 0.14, 0.0, 0.10);
-            const double cathC      = (cathTarget > cathBiasV) ? cathAtk : cathRel;
-            cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
-
-            // v9.4 Dynamic Miller: 강피킹/페달 구동 시 고역 역닫힘 제거
-            const double v2 = vNorm * vNorm;
-            const double millerTarget = std::clamp((v2 * 0.85) / (1.0 + 0.12 * v2), 0.0, 1.0);
-            const double milC         = (millerTarget > millerEnv) ? milAtk : milRel;
-            millerEnv = milC * millerEnv + (1.0 - milC) * millerTarget;
-
-            // 6. Dynamic Per-Stage Miller Capacitance LPF
-            const double dynMillerG = std::clamp(millerG + millerEnv * (millerGHi - millerG), millerG, millerGHi);
+                constexpr double kTriodeKnee = 0.28;
+                const double absB = std::abs(biasRatio);
+                if (absB <= kTriodeKnee)
+                {
+                    biasOffset   = biasRatio;
+                    invSech2Bias = 1.0;
+                }
+                else
+                {
+                    const double s  = 1.0 - kTriodeKnee;
+                    const double th = std::tanh((absB - kTriodeKnee) / s);
+                    biasOffset      = std::copysign(kTriodeKnee + s * th, biasRatio);
+                    invSech2Bias    = 1.0 / std::max(0.25, 1.0 - th * th);
+                }
             }
         }
 
@@ -615,8 +609,6 @@ const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
             const double shapedIn = acIn * shelfLowGain + (acIn - shLp) * shelfHighDiff;
 
             // 3. Exact Analytical ZDF Forward Grid Conduction + Gentle Fender Rk//Ck Cathode Shift
-            //    Note: On real AB763/Silverface amps, V2B's grid is DC-grounded via the 1M Volume pot
-            //    so grid blocking is gently bounded (<= 0.22*rail) — NEVER chokes or inverts a cranked TS!
             const double vin         = shapedIn * drive;
             const double effHeadroom = plateHeadroom * rail;
             const double vTarget     = vin - (enableBlocking ? gridCapV : 0.0) - cathBiasV * (effHeadroom * 0.09);
@@ -639,30 +631,28 @@ const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
                 gridCapV = 0.0;
             }
 
-            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (ADAA-1 LUT, Zero-Centered Dynamic Bias!)
+            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4: AdaaLinearKnee)
+            constexpr double kTriodeKnee = 0.28;
             const double vNorm         = vg * invPlateHeadroom * invRail;
             const double dynBias       = biasRatio - cathBiasV * 0.09;
-            const double dynBiasOffset = AdaaTanhLUT::evalTanh(dynBias, lut);
+            const double dynBiasOffset = AdaaLinearKnee::eval(dynBias, kTriodeKnee, lut);
             const double plateIn       = vNorm + dynBias;
             const double plateOut      = (effHeadroom * invSech2Bias)
-                                       * (plateSat.process(plateIn, lut) - dynBiasOffset);
+                                       * (plateSat.process(plateIn, kTriodeKnee, lut) - dynBiasOffset);
 
-            // Update Dynamic Cathode Cap Shift (Rk//Ck touch bloom; self-limited so TS drive never starves)
+            // Update Dynamic Cathode Cap Shift (Rk//Ck touch bloom)
             const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.42) * 0.14, 0.0, 0.10);
             const double cathC      = (cathTarget > cathBiasV) ? cathAtk : cathRel;
             cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
 
-            // Physically accurate Dynamic Miller:
-            //   - Opens up on pick attack / moderate saturation (vNorm ~ 0.4..1.5) for crisp edge
-            //   - Gently rolls back under extreme positive grid conduction (R_source // R_grid damping)
-            //     so a maxed hardware Tube Screamer sounds liquid & velvety instead of fizzy!
+            // v9.4 Dynamic Miller: 강피킹/페달 구동 시 고역 역닫힘 제거
             const double v2 = vNorm * vNorm;
-            const double millerTarget = std::clamp((v2 * 0.70) / (1.0 + 0.28 * v2 * v2) - 0.18 * std::max(0.0, vNorm - 1.6), -0.35, 1.0);
+            const double millerTarget = std::clamp((v2 * 0.85) / (1.0 + 0.12 * v2), 0.0, 1.0);
             const double milC         = (millerTarget > millerEnv) ? milAtk : milRel;
             millerEnv = milC * millerEnv + (1.0 - milC) * millerTarget;
 
-            // 6. Dynamic Per-Stage Miller Capacitance LPF
-            const double dynMillerG = std::clamp(millerG + millerEnv * (millerGHi - millerG), millerG * 0.72, millerGHi);
+            // 6. Dynamic Per-Stage Miller Capacitance LPF (최소 컷오프 하강 차단)
+            const double dynMillerG = std::clamp(millerG + millerEnv * (millerGHi - millerG), millerG, millerGHi);
             const double vMil       = (plateOut - millerLpState) * dynMillerG;
             const double out        = vMil + millerLpState;
             millerLpState = out + vMil;
@@ -1367,8 +1357,8 @@ const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
             // 70W Schumacher 013691 Ultralinear OT (26 Hz primary / 105 Hz JA core / 13.5 kHz HF leak)
             const double kOtSub  = std::tan(std::min(kPi * 26.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 105.0   / fs, 1.45));
-            const double kOtHf   = std::tan(std::min(kPi * 13500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * 16500.0 / fs, 1.45));
+            const double kOtHf   = std::tan(std::min(kPi * 18500.0 / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * 19500.0 / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             const double kUlScr  = std::tan(std::min(kPi * 16000.0 / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
@@ -1502,15 +1492,6 @@ const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
 
             constexpr double kAbOverlapSq = 0.032;
             constexpr double kIdleHalf    = 0.0894427191;
-            const double kBiasDc = AdaaLinearKnee::eval(kIdleHalf * kPosGain, kneeT, lut)
-                                 - AdaaLinearKnee::eval(kIdleHalf * kNegGain, kneeT, lut);
-            const double rad  = std::sqrt(sc * sc + kAbOverlapSq);
-            const double sPos = 0.5 * ( sc + rad);
-            const double sNeg = 0.5 * (-sc + rad);
-
-            const double posBranch   = tube6L6Pos.process(sPos * kPosGain, kneeT, lut);
-            const double negBranch   = tube6L6Neg.process(sNeg * kNegGain, kneeT, lut);
-            const double powerOutRaw = (posBranch - negBranch - kBiasDc) * rc.pwrSupplyScale;
 
             // TPT-damped 40% Ultralinear screen-tap feedback state
             const double vUl = (powerOutRaw * 0.40 - ulScreenFb) * ulScrLpG;
