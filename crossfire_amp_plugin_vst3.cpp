@@ -15,26 +15,20 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4 — ORIGINAL '78 SILVERFACE UI)
+// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4.1 — ORIGINAL '78 SILVERFACE UI)
 // Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
 //                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
 //
-// v9.4 Raw / Gritty Sound Upgrades (Keeping Original v9.3 UI 100% Intact):
-//   1. InputGridStopper: cMiller 120pF -> 82pF to preserve crisp Strat pick transients.
-//   2. TriodeStageZDF:
-//      - Sharper 12AX7 forward grid-conduction knee (eps=0.006, kCond 0.45..1.35)
-//        restoring raw 3rd/5th-order Fender grit & bite.
-//      - C2-smooth AdaaLinearKnee plate curve (kneeT=0.28) for glassy clean -> crisp edge.
-//      - Removed heavy-drive Miller LPF rollback; opened V2A/V2B/V4B cutoffs (20..25 kHz).
-//   3. PowerAmpStage (70W UL Dual 6L6GC):
-//      - Tight fixed-bias Class-AB1 overlap (kAbOverlapSq 0.16 -> 0.032) & firmer knee
-//        (0.38 Stock / 0.32 Mod) for snappy push-pull attack.
-//      - Opened OT HF leak (13.5 -> 18.5 kHz) & breathing NFB (0.29 Stock / 0.22 Mod).
-//   4. DynamicSpeakerStage:
-//      - Zero-latency physical 4x10" CTS open-back cabinet + 6-tap baffle reflections
-//        + enhanced paper-cone breakup & opened dynamic Le (13.5 -> 9.2 kHz).
-//      - CAB SIM OFF remains 100% pure DI (+ reactive 4x10 load in GNFB) for external IRs.
-//      - Default ROOM lowered 32% -> 12% for punchy close-mic default feel.
+// v9.4.1 Headroom & Breakup Calibration (Fixing v9.4 Overly Wide Headroom):
+//   1. TriodeStageZDF:
+//      - Lowered linear knee (0.28 -> 0.08) + tightened V2A/V2B/V4B plate headroom
+//        and grid-conduction thresholds so raw 12AX7 grit kicks in naturally at VOL 5..6.
+//      - Kept sharp forward grid knee (eps=0.005) and opened Miller cutoffs (20..25 kHz).
+//   2. PowerAmpStage (70W UL Dual 6L6GC):
+//      - Brought 6L6GC kneeT back into musical crunch range (0.16 Stock / 0.10 Mod)
+//        and restored hot PI/power-tube drive (2.58 / 2.72) while keeping tight
+//        fixed-bias Class-AB1 snap (kAbOverlapSq = 0.032) and 18.5 kHz OT HF leak.
+//   3. Original '78 Silverface 880x345 UI & zero-latency 4x10" CTS / Pure DI preserved.
 // ==============================================================================
 namespace VintageAmpDSP
 {
@@ -171,21 +165,19 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // High-Linearity C2-Smooth Linear-to-Tanh Clipper (Exact ADAA-1)
-    // Stays dead-linear up to |x| <= kneeT, then bends with C2 continuity into
-    // crisp saturation. Supports live click-free knee morphing.
     // --------------------------------------------------------------------------
     struct AdaaLinearKnee
     {
         double xPrev  = 0.0;
         double f1Prev = 0.0;
-        double tPrev  = 0.38;
+        double tPrev  = 0.16;
         bool   primed = false;
 
         void reset() noexcept
         {
             xPrev  = 0.0;
             f1Prev = 0.0;
-            tPrev  = 0.38;
+            tPrev  = 0.16;
             primed = false;
         }
 
@@ -262,7 +254,7 @@ namespace VintageAmpDSP
 
     inline double computeMasterGain(double masterDial) noexcept
     {
-        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.18;
+        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.32;
     }
 
     // --------------------------------------------------------------------------
@@ -365,7 +357,7 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // Analog-Accurate Input Grid Stopper RC (TPT 1-Pole LPF @ OS Rate)
-    // v9.4: cMiller = 82pF for crisp Strat pick-attack transient preservation
+    // cMiller = 82pF for crisp Strat pick-attack transient preservation
     // --------------------------------------------------------------------------
     class InputGridStopper
     {
@@ -445,14 +437,16 @@ namespace VintageAmpDSP
     };
 
     // --------------------------------------------------------------------------
-    // Exact Closed-Form Analytical ZDF 12AX7 Common-Cathode Triode Stage (v9.4)
-    //   - Sharper 12AX7 forward grid-conduction knee (eps=0.006) for raw grit
-    //   - C2-Smooth AdaaLinearKnee plate transfer (glassy clean -> crisp bite)
-    //   - Removed heavy-drive Miller LPF rollback so pick attack stays alive
+    // Exact Closed-Form Analytical ZDF 12AX7 Common-Cathode Triode Stage (v9.4.1)
+    //   - Tightened linear knee (0.08) so grit & breakup arrive right at VOL 5..6
+    //   - Sharp forward grid-conduction knee (eps=0.005) for raw 3rd/5th bite
+    //   - Opened Miller LPF without heavy-drive rollback
     // --------------------------------------------------------------------------
     class TriodeStageZDF
     {
     public:
+        static constexpr double kTriodeKnee = 0.08;
+
         void prepare(double sampleRate)
         {
             fs = sampleRate;
@@ -520,12 +514,12 @@ namespace VintageAmpDSP
         {
             drive = driveAmount;
 
-            // v9.4: sharper 12AX7 forward grid conduction knee for gritty 3rd/5th harmonics
-            const double kCond = std::clamp(0.62 + 1.65 * gridBlockWeight, 0.45, 1.35);
+            // v9.4.1: crisp 12AX7 forward grid conduction knee (eps = 0.005)
+            const double kCond = std::clamp(0.68 + 1.75 * gridBlockWeight, 0.50, 1.45);
             if (kCond != cachedGridCond)
             {
                 cachedGridCond = kCond;
-                constexpr double eps = 0.006;
+                constexpr double eps = 0.005;
                 const double invOnePlusK = 1.0 / (1.0 + kCond);
                 zdfC1   = (1.0 + 0.5 * kCond) * invOnePlusK;
                 zdfC2   = (0.5 * kCond) * invOnePlusK;
@@ -540,7 +534,6 @@ namespace VintageAmpDSP
             {
                 cachedBiasRatio = newBiasRatio;
                 biasRatio       = newBiasRatio;
-                constexpr double kTriodeKnee = 0.28;
                 const double absB = std::abs(biasRatio);
                 if (absB <= kTriodeKnee)
                 {
@@ -619,8 +612,7 @@ namespace VintageAmpDSP
                 gridCapV = 0.0;
             }
 
-            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4: AdaaLinearKnee)
-            constexpr double kTriodeKnee = 0.28;
+            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4.1: kTriodeKnee = 0.08)
             const double vNorm         = vg * invPlateHeadroom * invRail;
             const double dynBias       = biasRatio - cathBiasV * 0.09;
             const double dynBiasOffset = AdaaLinearKnee::eval(dynBias, kTriodeKnee, lut);
@@ -629,11 +621,11 @@ namespace VintageAmpDSP
                                        * (plateSat.process(plateIn, kTriodeKnee, lut) - dynBiasOffset);
 
             // Update Dynamic Cathode Cap Shift (Rk//Ck touch bloom)
-            const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.42) * 0.14, 0.0, 0.10);
+            const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.38) * 0.14, 0.0, 0.10);
             const double cathC      = (cathTarget > cathBiasV) ? cathAtk : cathRel;
             cathBiasV = cathC * cathBiasV + (1.0 - cathC) * cathTarget;
 
-            // v9.4 Dynamic Miller: opens smoothly on pick attack without rolling back under drive
+            // Dynamic Miller: opens smoothly on pick attack without rolling back under drive
             const double v2 = vNorm * vNorm;
             const double millerTarget = std::clamp((v2 * 0.85) / (1.0 + 0.12 * v2), 0.0, 1.0);
             const double milC         = (millerTarget > millerEnv) ? milAtk : milRel;
@@ -1296,9 +1288,10 @@ namespace VintageAmpDSP
     };
 
     // --------------------------------------------------------------------------
-    // Ultra Physical '78 Silverface 70W Ultralinear Power Amp Stage (v9.4)
+    // Ultra Physical '78 Silverface 70W Ultralinear Power Amp Stage (v9.4.1)
     //   - Tight Fixed-Bias Class-AB1 6L6GC Push-Pull (kAbOverlapSq = 0.032)
-    //   - Opened OT HF Leak (18.5 kHz) & breathing NFB for raw Fender snap
+    //   - Calibrated 6L6GC headroom (ulScale 1.38/1.30, kneeT 0.16/0.10, drive 2.58/2.72)
+    //     so power tubes compress & bark authentically without overly wide clean zone
     // --------------------------------------------------------------------------
     class PowerAmpStage
     {
@@ -1319,7 +1312,7 @@ namespace VintageAmpDSP
             const double kPiHp = std::tan(std::min(kPi * 22.0 / fs, 1.45));
             piGridHpG = kPiHp / (1.0 + kPiHp);
 
-            // 70W Schumacher 013691 Ultralinear OT (v9.4: opened 18.5 kHz HF leak / 19.5 kHz NFB)
+            // 70W Schumacher 013691 Ultralinear OT (opened 18.5 kHz HF leak / 19.5 kHz NFB)
             const double kOtSub  = std::tan(std::min(kPi * 26.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 105.0   / fs, 1.45));
             const double kOtHf   = std::tan(std::min(kPi * 18500.0 / fs, 1.45));
@@ -1392,7 +1385,7 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 1.62 : 1.68;
+            const double piBase   = crossfireMod ? 1.46 : 1.52;
             const double mismatch = crossfireMod ? 0.0040 : 0.0175;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
@@ -1401,11 +1394,11 @@ namespace VintageAmpDSP
             rc.ltpBiasP       = (crossfireMod ? 0.016 : 0.022) * b3;
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
-            const double ulScale = crossfireMod ? 1.54 : 1.60;
+            const double ulScale = crossfireMod ? 1.30 : 1.38;
             rc.pwrSupplyScale = ulScale * (0.72 * b1 + 0.28 * b2);
             rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
 
-            rc.otFluxScale    = (crossfireMod ? 0.44 : 0.36) / std::max(0.55, b1);
+            rc.otFluxScale    = (crossfireMod ? 0.46 : 0.38) / std::max(0.55, b1);
             rc.invOtFluxScale = 1.0 / rc.otFluxScale;
             return rc;
         }
@@ -1423,7 +1416,7 @@ namespace VintageAmpDSP
             piHpState = piLp + vPi;
             const double piCoupled = x - piLp;
 
-            // 2. Closed-Loop Global Negative Feedback (v9.4: breathing damping)
+            // 2. Closed-Loop Global Negative Feedback (breathing damping)
             const double nfbBeta = currentMod ? 0.22 : 0.29;
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
@@ -1432,13 +1425,13 @@ namespace VintageAmpDSP
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap (v9.4)
+            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap (v9.4.1)
             const double ulLocalBeta   = currentMod ? 0.08 : 0.13;
-            const double openLoopDrive = currentMod ? 2.26 : 2.20;
+            const double openLoopDrive = currentMod ? 2.72 : 2.58;
             const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
             const double sc            = tubeDrive * rc.invPwrSupply;
 
-            const double kneeT    = currentMod ? 0.32 : 0.38;
+            const double kneeT    = currentMod ? 0.10 : 0.16;
             const double kPosGain = currentMod ? 1.090 : 1.045;
             const double kNegGain = currentMod ? 0.920 : 0.960;
 
@@ -1522,7 +1515,7 @@ namespace VintageAmpDSP
             const double resGainDb = crossfireMod ? 1.05 : 1.15;
             const double indGainDb = crossfireMod ? 0.85 : 0.75;
 
-            modLevelMatch = crossfireMod ? 0.74 : 0.92;
+            modLevelMatch = crossfireMod ? 0.78 : 0.94;
 
             calcRlPeaking(0, 102.0,  2.7, resGainDb);
             calcRlPeaking(1, 2900.0, 1.2, indGainDb);
@@ -1586,11 +1579,7 @@ namespace VintageAmpDSP
     };
 
     // --------------------------------------------------------------------------
-    // Dynamic 4x10" CTS Open-Back Cabinet & Console Mic Preamp (v9.4, 1x Rate)
-    //   - Cab ON: Thermal Comp + Duffing + 10" CTS Cone Breakup + Opened Dynamic Le
-    //             + Open-Back 4x10" CTS Acoustic Voicing & 6-Tap Baffle Reflections
-    //             + Studio Console Transformer Mic Preamp
-    //   - Cab OFF (DI Mode): Transparent 20 Hz DC/Subsonic Guard Only (External IR Ready)
+    // Dynamic 4x10" CTS Open-Back Cabinet & Console Mic Preamp (1x Rate)
     // --------------------------------------------------------------------------
     class DynamicSpeakerStage
     {
@@ -1612,13 +1601,11 @@ namespace VintageAmpDSP
             const double kDc = std::tan(std::min(kPi * 20.0 / fs, 1.45));
             diDcGuardG = kDc / (1.0 + kDc);
 
-            // Pre-Cab Midrange 10" CTS Paper Cone Breakup (1.75..3.2 kHz)
             const double kMidHi = std::tan(std::min(kPi * std::min(3200.0, fs * 0.40) / fs, 1.45));
             const double kMidLo = std::tan(std::min(kPi * std::min(1750.0, fs * 0.35) / fs, 1.45));
             coneMidLpG = kMidHi / (1.0 + kMidHi);
             coneMidHpG = kMidLo / (1.0 + kMidLo);
 
-            // v9.4 Opened Dynamic Voice-Coil Le (13.5 kHz -> 9.2 kHz)
             const double kLeHi = std::tan(std::min(kPi * std::min(13500.0, fs * 0.43) / fs, 1.45));
             const double kLeLo = std::tan(std::min(kPi * std::min(9200.0,  fs * 0.40) / fs, 1.45));
             leGOpen   = kLeHi / (1.0 + kLeHi);
@@ -1626,33 +1613,29 @@ namespace VintageAmpDSP
             excAtk = 1.0 - std::exp(-1.0 / std::max(1.0, 0.010 * fs));
             excRel = 1.0 - std::exp(-1.0 / std::max(1.0, 0.080 * fs));
 
-            // 6-tap open-back 4x10" baffle & rear reflections
             const std::array<double, 6> tapMs { 0.42, 0.88, 1.44, 2.18, 4.15, 6.45 };
             for (size_t i = 0; i < 6; ++i)
                 reflTaps[i] = std::clamp(tapMs[i] * 0.001 * fs, 1.0, static_cast<double>(kReflBufSize - 2));
             const double kReflLp = std::tan(std::min(kPi * 2900.0 / fs, 1.45));
             reflLpG = kReflLp / (1.0 + kReflLp);
 
-            // Console Transformer Mic Preamp (<145 Hz Iron + 8 Hz DC Guard)
             const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
             ironLpG = kIron / (1.0 + kIron);
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
-            // Biquads 0..5: 4x10" Open-Back CTS Cabinet Voicing (zero-latency physical curve)
-            calcHighPass(0, 76.0,   0.86);          // Open-back 4x10 dipole low rolloff
-            calcPeaking (1, 112.0,  1.85,  +2.40);  // 4x10" CTS acoustic punch
-            calcPeaking (2, 620.0,  1.40,  -1.90);  // Open-back midrange clarity
-            calcPeaking (3, 1950.0, 1.55,  +2.35);  // Raw CTS 10" upper-mid bark
-            calcPeaking (4, 3350.0, 1.80,  +1.65);  // Crisp Strat pick presence
-            calcLowPass (5, 5400.0, 0.78);          // Natural 10" paper-cone top rolloff
+            calcHighPass(0, 76.0,   0.86);
+            calcPeaking (1, 112.0,  1.85,  +2.40);
+            calcPeaking (2, 620.0,  1.40,  -1.90);
+            calcPeaking (3, 1950.0, 1.55,  +2.35);
+            calcPeaking (4, 3350.0, 1.80,  +1.65);
+            calcLowPass (5, 5400.0, 0.78);
 
-            // Biquads 6..10: v9.4 Studio Console Conditioner + Transformer Mic Preamp Finish
-            calcHighPass (6, 50.0,    0.7071);      // Clean console subsonic HPF
-            calcPeaking  (7, 285.0,   1.25, -0.65); // Keeps raw 4x10 woody bark intact
-            calcLowPass  (8, 10800.0, 0.62);        // Preserves upper presence grit without fizz
-            calcPeaking  (9, 110.0,   0.85, +0.55); // Console output transformer low-end weight
-            calcHighShelf(10, 10200.0, 0.65, +1.10);// Silky studio console air sheen
+            calcHighPass (6, 50.0,    0.7071);
+            calcPeaking  (7, 285.0,   1.25, -0.65);
+            calcLowPass  (8, 10800.0, 0.62);
+            calcPeaking  (9, 110.0,   0.85, +0.55);
+            calcHighShelf(10, 10200.0, 0.65, +1.10);
 
             reset();
         }
@@ -1696,19 +1679,16 @@ namespace VintageAmpDSP
             }
         }
 
-        // Complete 1x Dynamic 4x10" CTS Open-Back Cabinet + Console Mic Preamp
         inline double processCabSim(double x, bool crossfireMod) noexcept
         {
             if (!std::isfinite(x)) return 0.0;
             const double thermDepth   = crossfireMod ? 0.055 : 0.080;
             const double duffingDepth = crossfireMod ? 0.055 : 0.085;
 
-            // 1. Voice-Coil Thermal Compression (120ms attack / 900ms release)
             const double pwr = std::min(2.0, x * x);
             thermalEnv += ((pwr > thermalEnv) ? thermAtk : thermRel) * (pwr - thermalEnv);
             const double s = x / (1.0 + thermDepth * thermalEnv);
 
-            // 2. Sub-165Hz Duffing Cone Suspension Nonlinearity
             const double vDuf = (s - duffingState) * duffingG;
             const double lowBand = vDuf + duffingState;
             duffingState = lowBand + vDuf;
@@ -1717,7 +1697,6 @@ namespace VintageAmpDSP
             const double lowSat = lowBand - duffingDepth * lowBand * lb2 / (1.0 + 0.6 * lb2);
             double mech = highBand + lowSat;
 
-            // 3. 10" CTS Midrange Paper Cone Breakup ("Cone Cry", v9.4 raw grit)
             const double vMl = (mech - coneMidLpSt) * coneMidLpG;
             const double ml  = vMl + coneMidLpSt;
             coneMidLpSt = ml + vMl;
@@ -1731,7 +1710,6 @@ namespace VintageAmpDSP
             const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * midDrv, lut) * (1.0 / 1.05) - midBand;
             mech += midHarm * (crossfireMod ? 0.15 : 0.19);
 
-            // 4. Dynamic Voice-Coil Inductance (Le) HF Rounding (v9.4: open attack)
             const double absX = std::abs(mech);
             excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
             const double leMod = std::clamp(excursionEnv * 0.22, 0.0, 1.0);
@@ -1740,7 +1718,6 @@ namespace VintageAmpDSP
             double spk = vLe + leState;
             leState = spk + vLe;
 
-            // 5. 4x10" Open-Back CTS Acoustic Cabinet Voicing (Biquads 0..5)
             for (int i = 0; i < 6; ++i)
             {
                 const double y = b0[i] * spk + z1[i];
@@ -1749,7 +1726,6 @@ namespace VintageAmpDSP
                 spk = y;
             }
 
-            // 6. 6-Tap Open-Back & Baffle Diffraction Reflections
             reflBuf[reflWriteIdx] = spk;
             auto readTap = [this](double dSamp) noexcept
             {
@@ -1774,7 +1750,6 @@ namespace VintageAmpDSP
 
             double cabSig = (spk - t0 * 0.045 + filtRefl) * 0.96;
 
-            // 7. Studio Console Conditioner (Biquads 6..8) + Transformer Mic Preamp (Biquads 9..10)
             for (int i = 6; i < 9; ++i)
             {
                 const double y = b0[i] * cabSig + z1[i];
@@ -1806,7 +1781,6 @@ namespace VintageAmpDSP
             return cOut - dcLp;
         }
 
-        // Pure DI mode 20 Hz subsonic/DC guard (uncolored for external IR loaders)
         inline double processDiGuard(double x) noexcept
         {
             if (!std::isfinite(x)) return 0.0;
@@ -2189,7 +2163,7 @@ namespace VintageAmpDSP
 } // namespace VintageAmpDSP
 
 // ==============================================================================
-// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.4)
+// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.4.1)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessor : public juce::AudioProcessor
 {
@@ -2691,39 +2665,39 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.4 Raw/Gritty Bite Cascade)
+                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.4.1 Tightened Headroom + Raw Grit)
                     v2aPreamp[ch].setCathodeShelf(2.36, 0.92, 1.00);
                     v2aPreamp[ch].setMillerCutoff(22000.0);
-                    v2aPreamp[ch].setHeadroom(2.40, 1.28, false);
-                    v2aPreamp[ch].setParameters(1.18, 0.17, 0.13);
+                    v2aPreamp[ch].setHeadroom(2.05, 1.06, false);
+                    v2aPreamp[ch].setParameters(1.26, 0.17, 0.14);
 
                     v2bRecovery[ch].setCathodeShelf(86.7, 0.68, 1.14);
                     v2bRecovery[ch].setMillerCutoff(21000.0);
-                    v2bRecovery[ch].setHeadroom(1.68, 0.92, true);
-                    v2bRecovery[ch].setParameters(2.22, 0.28, 0.14);
+                    v2bRecovery[ch].setHeadroom(1.38, 0.70, true);
+                    v2bRecovery[ch].setParameters(2.48, 0.28, 0.15);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(20000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.86, 1.06, true);
-                    v4bReverbRecovery[ch].setParameters(1.62, 0.24, 0.11);
+                    v4bReverbRecovery[ch].setHeadroom(1.52, 0.82, true);
+                    v4bReverbRecovery[ch].setParameters(1.78, 0.24, 0.12);
                 }
                 else
                 {
-                    // '78 Silverface 70W Ultralinear Stock (v9.4 Raw/Gritty Bite Cascade)
+                    // '78 Silverface 70W Ultralinear Stock (v9.4.1 Tightened Headroom + Raw Grit)
                     v2aPreamp[ch].setCathodeShelf(4.24, 0.92, 1.00);
                     v2aPreamp[ch].setMillerCutoff(25000.0);
-                    v2aPreamp[ch].setHeadroom(2.65, 1.48, false);
-                    v2aPreamp[ch].setParameters(1.16, 0.14, 0.11);
+                    v2aPreamp[ch].setHeadroom(2.25, 1.18, false);
+                    v2aPreamp[ch].setParameters(1.22, 0.14, 0.12);
 
                     v2bRecovery[ch].setCathodeShelf(4.24, 0.88, 1.00);
                     v2bRecovery[ch].setMillerCutoff(23500.0);
-                    v2bRecovery[ch].setHeadroom(1.66, 0.94, true);
-                    v2bRecovery[ch].setParameters(2.14, 0.25, 0.12);
+                    v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
+                    v2bRecovery[ch].setParameters(2.38, 0.25, 0.13);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(22500.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.80, 1.06, true);
-                    v4bReverbRecovery[ch].setParameters(1.60, 0.22, 0.10);
+                    v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
+                    v4bReverbRecovery[ch].setParameters(1.74, 0.22, 0.11);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
@@ -3063,17 +3037,14 @@ public:
         const float cy = bounds.getCentreY();
         const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
-        // Cast drop shadow onto brushed silver aluminum faceplate
         g.setColour(juce::Colours::black.withAlpha(0.45f));
         g.fillEllipse(cx - radius, cy - radius + (isMini ? 2.0f : 3.0f), radius * 2.0f, radius * 2.0f);
 
-        // Outer black skirt
         g.setColour(juce::Colour(0xff101318));
         g.fillEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
         g.setColour(juce::Colour(0xff3b424c));
         g.drawEllipse(cx - radius, cy - radius, radius * 2.0f, radius * 2.0f, isMini ? 1.1f : 1.3f);
 
-        // Vintage 1-10 skirt numbers
         if (!isMini)
         {
             g.setColour(juce::Colour(0xffedf2f7));
@@ -3090,21 +3061,18 @@ public:
             }
         }
 
-        // Inner fluted black ring
         const float bodyR = radius * 0.62f;
         g.setColour(juce::Colour(0xff191d24));
         g.fillEllipse(cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f);
         g.setColour(juce::Colour(0xff2e343d));
         g.drawEllipse(cx - bodyR, cy - bodyR, bodyR * 2.0f, bodyR * 2.0f, 1.0f);
 
-        // Brushed silver aluminum cap
         const float capR = radius * 0.48f;
         juce::ColourGradient capGrad(juce::Colour(0xfff7f9fc), cx - capR * 0.7f, cy - capR * 0.7f,
                                      juce::Colour(0xff848e99), cx + capR * 0.8f, cy + capR * 0.8f, false);
         g.setGradientFill(capGrad);
         g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
 
-        // Crisp white pointer line
         juce::Path pointer;
         const float pointerW = isMini ? 1.8f : 2.4f;
         pointer.addRoundedRectangle(-pointerW * 0.5f, -radius * 0.90f, pointerW, radius * 0.44f, 1.0f);
@@ -3117,7 +3085,6 @@ public:
     {
         juce::ignoreUnused(shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
 
-        // Authentic Silverface Rectangular Slide Switch (BRIGHT)
         if (button.getButtonText() == "BRIGHT_BAT")
         {
             auto bounds = button.getLocalBounds().toFloat();
@@ -3164,7 +3131,6 @@ public:
             return;
         }
 
-        // Vintage Metal Bat-Handle Toggle Switch (CROSSFIRE MOD)
         if (button.getButtonText() == "CROSSFIRE_BAT")
         {
             auto bounds = button.getLocalBounds().toFloat();
@@ -3230,7 +3196,6 @@ public:
             return;
         }
 
-        // Authentic 1/4" Speaker Output Phone Jack & Detachable Woven Cable Plug (CAB SIM)
         if (button.getButtonText() == "CAB_JACK")
         {
             auto bounds = button.getLocalBounds().toFloat();
@@ -3298,8 +3263,7 @@ public:
 };
 
 // ==============================================================================
-// '78 SILVERFACE COMBO AMP UI EDITOR v9.4 (880x345, 100% ORIGINAL v9.3 DESIGN)
-// Upper Tolex Shell + Brushed Aluminum Silverface Plate + Blue-Fleck Silver Grille
+// '78 SILVERFACE COMBO AMP UI EDITOR v9.4.1 (880x345, 100% ORIGINAL v9.3 DESIGN)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessorEditor : public juce::AudioProcessorEditor,
                                                   private juce::Timer
@@ -3334,7 +3298,6 @@ public:
         setupKnob(intensitySlider, intensityLabel, "INTENSITY", 0.0);
         setupKnob(masterSlider,    masterLabel,    "OUTPUT",    5.5);
 
-        // Left Faceplate Utility Bay: IN TRIM Mini Knob
         inputTrimSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         inputTrimSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         inputTrimSlider.setDoubleClickReturnValue(true, 0.0);
@@ -3347,7 +3310,6 @@ public:
         inputTrimLabel.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(inputTrimLabel);
 
-        // Left Faceplate Utility Bay: CROSSFIRE MOD Bat Toggle
         modButton.setButtonText("CROSSFIRE_BAT");
         modButton.setLookAndFeel(&vintageLookAndFeel);
         addAndMakeVisible(modButton);
@@ -3359,7 +3321,6 @@ public:
         modLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(modLabel);
 
-        // Vibrato Channel Bay: Authentic Rectangular BRIGHT Slide Switch
         brightButton.setButtonText("BRIGHT_BAT");
         brightButton.setLookAndFeel(&vintageLookAndFeel);
         addAndMakeVisible(brightButton);
@@ -3370,7 +3331,6 @@ public:
         brightLabel.setJustificationType(juce::Justification::centred);
         addAndMakeVisible(brightLabel);
 
-        // Lower-Right Grille Plate: Stereo ROOM Mini Knob
         roomSlider.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
         roomSlider.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
         roomSlider.setDoubleClickReturnValue(true, 12.0);
@@ -3384,7 +3344,6 @@ public:
         roomLabel.setInterceptsMouseClicks(false, false);
         addAndMakeVisible(roomLabel);
 
-        // Lower-Right Grille Plate: CAB SIM 1/4" Speaker Jack
         cabLabel.setText("CAB SIM", juce::dontSendNotification);
         cabLabel.setFont(makePluginFont("Arial", 10.5f, juce::Font::bold));
         cabLabel.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -3446,7 +3405,6 @@ public:
         const bool isBypassed  = audioProcessor.apvts.getRawParameterValue("bypass")->load() > 0.5f;
         const bool isModActive = audioProcessor.apvts.getRawParameterValue("crossfireMod")->load() > 0.5f;
 
-        // 2. Live Studio Input Sweet-Spot Peak LED (beside IN TRIM)
         {
             const juce::Rectangle<float> ledRect(68.0f, 52.0f, 8.0f, 8.0f);
             g.setColour(juce::Colour(0xff334155));
@@ -3468,7 +3426,6 @@ public:
             }
         }
 
-        // 3. Dynamic Right-Side Silverface Brush-Script Branding ("SupaDupa / Reverb-Amp")
         {
             juce::Graphics::ScopedSaveState ss(g);
             const bool isFallback = (scriptFontName == "Georgia");
@@ -3496,7 +3453,6 @@ public:
             g.drawFittedText(line2, static_cast<int>(sx + 6), static_cast<int>(sy + 1), 118, 26, juce::Justification::centredLeft, 1);
         }
 
-        // 4. Faceted Vintage Pilot Jewel Lamp (Click to Bypass)
         jewelBounds = juce::Rectangle<float>(812.0f, 82.0f, 24.0f, 24.0f);
 
         juce::ColourGradient bezelG(juce::Colour(0xfff8fafc), jewelBounds.getX() - 3.0f, jewelBounds.getY() - 3.0f,
@@ -3713,7 +3669,6 @@ private:
         juce::Graphics g(cachedBackground);
         g.addTransform(juce::AffineTransform::scale(kHiDpiScale));
 
-        // 1. Black Pebble-Grain Tolex Cabinet Outer Shell
         juce::ColourGradient tolexGrad(juce::Colour(0xff23262b), 0.0f, 0.0f,
                                        juce::Colour(0xff0d0f12), 0.0f, static_cast<float>(h), false);
         g.setGradientFill(tolexGrad);
@@ -3776,7 +3731,6 @@ private:
                        badge.toNearestInt(), juce::Justification::centred);
         }
 
-        // 2. Authentic 1978 Brushed Aluminum Silverface Control Plate (y = 40 .. 162)
         auto plateOuter = juce::Rectangle<float>(20.0f, 40.0f, static_cast<float>(w - 40), 122.0f);
         g.setColour(juce::Colour(0xff0b0d10));
         g.fillRoundedRectangle(plateOuter.expanded(2.0f), 4.0f);
@@ -3820,7 +3774,6 @@ private:
         g.drawText("INPUT / MOD", 26, 145, 92, 11, juce::Justification::centred);
         g.drawText(juce::String::fromUTF8("VIBRATO CHANNEL   \xc2\xb7   70W ULTRALINEAR"), 132, 145, 250, 11, juce::Justification::left);
 
-        // 3. Cropped Lower Silverface Blue-Fleck Sparkle Grille Cloth (y = 170 .. h)
         auto grille = juce::Rectangle<float>(24.0f, 170.0f, static_cast<float>(w - 48), static_cast<float>(h - 170));
 
         juce::ColourGradient grilleBase(juce::Colour(0xff6b7582), grille.getX(), grille.getY(),
@@ -3866,7 +3819,6 @@ private:
             g.setGradientFill(rightShade);
             g.fillRect(grille.withLeft(grille.getRight() - 20.0f));
 
-            // 4. Tilted 3D Die-Cast Brush-Script "Crossfire" Grille Emblem
             {
                 juce::Graphics::ScopedSaveState es(g);
                 const float ex = 68.0f;
@@ -3897,7 +3849,6 @@ private:
                 g.drawText("Crossfire", static_cast<int>(ex), static_cast<int>(ey - 25), 240, 58, juce::Justification::left);
             }
 
-            // 5. Recessed Lower-Right Matte Black Studio Plate (Stereo ROOM + CAB SIM 1/4" Jack)
             auto cabPlate = juce::Rectangle<float>(574.0f, 276.0f, 264.0f, 52.0f);
             g.setColour(juce::Colours::black.withAlpha(0.62f));
             g.fillRoundedRectangle(cabPlate.translated(0.0f, 2.5f), 4.5f);
