@@ -15,7 +15,7 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4.1 — ORIGINAL '78 SILVERFACE UI)
+// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4.2 — ORIGINAL '78 SILVERFACE UI)
 // Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
 //                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
 //
@@ -29,6 +29,14 @@
 //        and restored hot PI/power-tube drive (2.58 / 2.72) while keeping tight
 //        fixed-bias Class-AB1 snap (kAbOverlapSq = 0.032) and 18.5 kHz OT HF leak.
 //   3. Original '78 Silverface 880x345 UI & zero-latency 4x10" CTS / Pure DI preserved.
+//
+// v9.4.2 Analog Safety & Pedal-Headroom Consolidation Patch:
+//   1. TriodeStageZDF: Removed unused biasOffset calculation & member variable.
+//   2. VolumeAndBrightStage: Removed 0.03 floor so Volume 1.0 fully mutes (incl. Bright ON).
+//   3. DispersiveSpringReverb1x: b3/invB3-scaled monotonic H2 (x * tanh(x)) to prevent
+//      wavefolding + 80 Hz driver AC-coupling HPF & 120 Hz tank output HPF to kill DC buildup.
+//   4. DynamicSpeakerStage: Expanded kReflBufSize 1024 -> 2048 for 192 kHz ER accuracy,
+//      and replaced quadratic H2 in cone breakup / console iron with monotonic x * tanh(x).
 // ==============================================================================
 namespace VintageAmpDSP
 {
@@ -437,10 +445,11 @@ namespace VintageAmpDSP
     };
 
     // --------------------------------------------------------------------------
-    // Exact Closed-Form Analytical ZDF 12AX7 Common-Cathode Triode Stage (v9.4.1)
+    // Exact Closed-Form Analytical ZDF 12AX7 Common-Cathode Triode Stage (v9.4.2)
     //   - Tightened linear knee (0.08) so grit & breakup arrive right at VOL 5..6
     //   - Sharp forward grid-conduction knee (eps=0.005) for raw 3rd/5th bite
     //   - Opened Miller LPF without heavy-drive rollback
+    //   - Removed unused biasOffset calculation/member
     // --------------------------------------------------------------------------
     class TriodeStageZDF
     {
@@ -537,14 +546,12 @@ namespace VintageAmpDSP
                 const double absB = std::abs(biasRatio);
                 if (absB <= kTriodeKnee)
                 {
-                    biasOffset   = biasRatio;
                     invSech2Bias = 1.0;
                 }
                 else
                 {
                     const double s  = 1.0 - kTriodeKnee;
                     const double th = std::tanh((absB - kTriodeKnee) / s);
-                    biasOffset      = std::copysign(kTriodeKnee + s * th, biasRatio);
                     invSech2Bias    = 1.0 / std::max(0.25, 1.0 - th * th);
                 }
             }
@@ -667,7 +674,6 @@ namespace VintageAmpDSP
 
         double cachedBiasRatio = -999.0;
         double biasRatio       = -0.14;
-        double biasOffset      = -0.139;
         double invSech2Bias    = 1.020;
 
         double dcLpState     = 0.0;
@@ -890,6 +896,7 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // Post-Tone-Stack 1M Audio Volume Pot + Authentic 120pF Bright Switch (TPT)
+    // v9.4.2: Removed 0.03 floor so Volume 1.0 fully mutes (incl. Bright ON)
     // --------------------------------------------------------------------------
     class VolumeAndBrightStage
     {
@@ -920,7 +927,7 @@ namespace VintageAmpDSP
 
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
                 const double taperExp = crossfireMod ? 1.80 : 1.84;
-                const double alpha = 0.03 + 0.97 * std::pow(vClamped, taperExp);
+                const double alpha = std::pow(vClamped, taperExp);
 
                 constexpr double Rp = 1000000.0;
                 constexpr double Rs = 50000.0;
@@ -1017,6 +1024,7 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // Authentic 1x Base-Rate 64-Stage Dispersive Long-Tank 4AB3C1B Spring Reverb
+    // v9.4.2: Monotonic H2 driver + 80 Hz AC-coupling HPF + 120 Hz output HPF
     // --------------------------------------------------------------------------
     class DispersiveSpringReverb1x
     {
@@ -1031,6 +1039,12 @@ namespace VintageAmpDSP
             preHpG = kHp / (1.0 + kHp);
             const double kLpIn = std::tan(std::min(kPi * 4600.0 / fs, 1.45));
             preLpG = kLpIn / (1.0 + kLpIn);
+
+            const double kDrvHp = std::tan(std::min(kPi * 80.0 / fs, 1.45));
+            drvDcHpG = kDrvHp / (1.0 + kDrvHp);
+
+            const double kOutHp = std::tan(std::min(kPi * 120.0 / fs, 1.45));
+            outDcHpG = kOutHp / (1.0 + kOutHp);
 
             const double kLpStock = std::tan(std::min(kPi * 3800.0 / fs, 1.45));
             const double kLpMod   = std::tan(std::min(kPi * 4100.0 / fs, 1.45));
@@ -1058,7 +1072,7 @@ namespace VintageAmpDSP
             dampLP.fill(0.0f);
             dispStateA.fill(0.0f);
             dispStateB.fill(0.0f);
-            preHpState = preLpState = outLpState = 0.0;
+            preHpState = preLpState = drvDcHpState = outLpState = outDcHpState = 0.0;
             dripZ1 = dripZ2 = 0.0;
             driverSat.reset();
             tankActive = false;
@@ -1066,11 +1080,13 @@ namespace VintageAmpDSP
 
         void sanitize() noexcept
         {
-            preHpState = flushDenormal(preHpState);
-            preLpState = flushDenormal(preLpState);
-            outLpState = flushDenormal(outLpState);
-            dripZ1     = flushDenormal(dripZ1);
-            dripZ2     = flushDenormal(dripZ2);
+            preHpState   = flushDenormal(preHpState);
+            preLpState   = flushDenormal(preLpState);
+            drvDcHpState = flushDenormal(drvDcHpState);
+            outLpState   = flushDenormal(outLpState);
+            outDcHpState = flushDenormal(outDcHpState);
+            dripZ1       = flushDenormal(dripZ1);
+            dripZ2       = flushDenormal(dripZ2);
             for (auto& v : dampLP)     v = flushDenormalF(v);
             for (auto& v : dispStateA) v = flushDenormalF(v);
             for (auto& v : dispStateB) v = flushDenormalF(v);
@@ -1113,8 +1129,16 @@ namespace VintageAmpDSP
             const double filt = vLp + preLpState;
             preLpState = filt + vLp;
 
-            const float drive = static_cast<float>(
-                b3Rail * driverSat.process(filt * 1.45 * invB3Rail + 0.045 * filt * filt, lut) * 0.76);
+            // b3/invB3-scaled monotonic H2 (prevents wavefolding & curbs asymmetric DC)
+            const double drvIn    = filt * 1.45 * invB3Rail;
+            const double drvShape = drvIn + 0.045 * drvIn * AdaaTanhLUT::evalTanh(drvIn, lut);
+            const double driveRaw = b3Rail * driverSat.process(drvShape, lut) * 0.76;
+
+            // 80 Hz reverb transformer AC coupling (blocks DC amplification in feedback tank)
+            const double vDrvDc  = (driveRaw - drvDcHpState) * drvDcHpG;
+            const double drvDcLp = vDrvDc + drvDcHpState;
+            drvDcHpState = drvDcLp + vDrvDc;
+            const float drive = static_cast<float>(driveRaw - drvDcLp);
 
             float springA = drive + dampLP[0] * 0.875f;
             constexpr float coeffA = 0.67f;
@@ -1164,8 +1188,14 @@ namespace VintageAmpDSP
 
             const double outG = crossfireMod ? outLpGMod : outLpGStock;
             const double vOut = (dripOut - outLpState) * outG;
-            const double wetOut = vOut + outLpState;
-            outLpState = wetOut + vOut;
+            const double lpOut = vOut + outLpState;
+            outLpState = lpOut + vOut;
+
+            // 120 Hz recovery coupling cap HPF (final DC & sub-mud guard)
+            const double vOutDc  = (lpOut - outDcHpState) * outDcHpG;
+            const double outDcLp = vOutDc + outDcHpState;
+            outDcHpState = outDcLp + vOutDc;
+            const double wetOut = lpOut - outDcLp;
 
             return wetOut * mixCurrent * 1.45;
         }
@@ -1189,7 +1219,9 @@ namespace VintageAmpDSP
         double mixCurrent = 0.0, mixTarget = 0.0, mixSmoothAlpha = 0.0014;
         double preHpG = 0.012, preHpState = 0.0;
         double preLpG = 0.23,  preLpState = 0.0;
+        double drvDcHpG = 0.010, drvDcHpState = 0.0;
         double outLpGStock = 0.20, outLpGMod = 0.21, outLpState = 0.0;
+        double outDcHpG = 0.015, outDcHpState = 0.0;
         double dripB0 = 1.0, dripB1 = 0.0, dripB2 = 0.0, dripA1 = 0.0, dripA2 = 0.0;
         double dripZ1 = 0.0, dripZ2 = 0.0;
 
@@ -1580,12 +1612,13 @@ namespace VintageAmpDSP
 
     // --------------------------------------------------------------------------
     // Dynamic 4x10" CTS Open-Back Cabinet & Console Mic Preamp (1x Rate)
+    // v9.4.2: kReflBufSize = 2048 for 192 kHz + monotonic H2 cone/iron waveshaping
     // --------------------------------------------------------------------------
     class DynamicSpeakerStage
     {
     public:
         static constexpr int    kNumBiquads  = 11;
-        static constexpr size_t kReflBufSize = 1024;
+        static constexpr size_t kReflBufSize = 2048;
         static constexpr size_t kReflMask    = kReflBufSize - 1;
 
         void prepare(double sampleRate)
@@ -1705,9 +1738,10 @@ namespace VintageAmpDSP
             coneMidHpSt = mh + vMh;
             const double midBand = ml - mh;
 
+            // Monotonic H2 cone breakup (prevents wavefolding on hot pedals)
             const auto* lut = AdaaTanhLUT::getTable();
             const double midDrv  = midBand * 1.05;
-            const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * midDrv, lut) * (1.0 / 1.05) - midBand;
+            const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * AdaaTanhLUT::evalTanh(midDrv, lut), lut) * (1.0 / 1.05) - midBand;
             mech += midHarm * (crossfireMod ? 0.15 : 0.19);
 
             const double absX = std::abs(mech);
@@ -1763,9 +1797,10 @@ namespace VintageAmpDSP
             ironLpState = ironLow + vIr;
             const double ironHigh = cabSig - ironLow;
 
+            // Monotonic H2 console iron transformer saturation
             constexpr double kIronHead = 2.4;
             const double iu = ironLow / kIronHead;
-            double cOut = kIronHead * ironSat.process(iu + 0.042 * iu * iu, lut) + ironHigh;
+            double cOut = kIronHead * ironSat.process(iu + 0.042 * iu * AdaaTanhLUT::evalTanh(iu, lut), lut) + ironHigh;
 
             for (int i = 9; i < kNumBiquads; ++i)
             {
@@ -2163,7 +2198,7 @@ namespace VintageAmpDSP
 } // namespace VintageAmpDSP
 
 // ==============================================================================
-// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.4.1)
+// DEDICATED VST3 AUDIO PROCESSOR (CROSSFIRE '78 SUPADUPA REVERB v9.4.2)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessor : public juce::AudioProcessor
 {
@@ -3263,7 +3298,7 @@ public:
 };
 
 // ==============================================================================
-// '78 SILVERFACE COMBO AMP UI EDITOR v9.4.1 (880x345, 100% ORIGINAL v9.3 DESIGN)
+// '78 SILVERFACE COMBO AMP UI EDITOR v9.4.2 (880x345, 100% ORIGINAL v9.3 DESIGN)
 // ==============================================================================
 class VintageBlackfaceSuiteAudioProcessorEditor : public juce::AudioProcessorEditor,
                                                   private juce::Timer
