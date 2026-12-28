@@ -5,20 +5,41 @@
     #include <juce_audio_utils/juce_audio_utils.h>
     #include <juce_dsp/juce_dsp.h>
 #endif
+
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <vector>
-#include <array>
-#include <algorithm>
-#include <initializer_list>
 #include <memory>
+#include <vector>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4 — CRISP 12AX7 BITE & TIGHT CLASS-AB1 6L6GC)
-// Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
-//                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
+// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4 — COMPLETE SINGLE-FILE)
+// Dedicated Flagship: '78 Silverface 70W Ultralinear Super Reverb (4x10" CTS)
+//                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Room
 // ==============================================================================
+namespace Compat
+{
+    inline juce::Font makeFont(float height, bool bold = false)
+    {
+       #if JUCE_MAJOR_VERSION >= 8
+        return juce::Font(juce::FontOptions(height, bold ? juce::Font::bold : juce::Font::plain));
+       #else
+        return juce::Font(height, bold ? juce::Font::bold : juce::Font::plain);
+       #endif
+    }
+
+    inline juce::ParameterID makeParamID(const char* id)
+    {
+       #if JUCE_MAJOR_VERSION >= 7
+        return juce::ParameterID { id, 1 };
+       #else
+        return juce::String(id);
+       #endif
+    }
+} // namespace Compat
+
 namespace VintageAmpDSP
 {
     constexpr double kPi  = 3.14159265358979323846;
@@ -237,11 +258,12 @@ namespace VintageAmpDSP
         return (x >= 0.0) ? shaped : -shaped;
     }
 
+    // Reference Calibration: 0 dBFS = +12.2 dBu Hi-Z interface (+9.0 dB internal reference)
     constexpr double kHiZInputCalibrationGain = 2.8183829;
 
     inline double computeMasterGain(double masterDial) noexcept
     {
-        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.36;
+        return std::pow(std::clamp(masterDial, 0.0, 10.0) / 10.0, 1.35) * 1.12;
     }
 
     // --------------------------------------------------------------------------
@@ -670,7 +692,7 @@ namespace VintageAmpDSP
 
             dirty = true;
             reset();
-            updateCoefficients(0.55, 0.28, 0.17, false, true);
+            updateCoefficients(0.55, 0.50, 0.45, false, true);
         }
 
         void reset() noexcept
@@ -1238,7 +1260,7 @@ namespace VintageAmpDSP
             oscCos = nextCos;
             oscSin = nextSin;
 
-            if ((++renormCounter & 1023) == 0)
+            if ((++renormCounter & 1023u) == 0u)
             {
                 const double invMag = 0.5 * (3.0 - (oscCos * oscCos + oscSin * oscSin));
                 oscCos *= invMag;
@@ -1304,11 +1326,6 @@ namespace VintageAmpDSP
             jaRateScale = std::clamp(fs / 192000.0, 0.20, 2.0);
             jaLeakCoeff = std::exp(-1.0 / (0.065 * fs));
 
-            const double kLowSplit = std::tan(std::min(kPi * 165.0 / fs, 1.45));
-            lowSplitG       = kLowSplit / (1.0 + kLowSplit);
-            ctsAttackAlpha  = timeConstantToAlpha(0.015, fs);
-            ctsReleaseAlpha = timeConstantToAlpha(0.095, fs);
-
             initialized = false;
             setConfiguration(false);
             reset();
@@ -1326,40 +1343,35 @@ namespace VintageAmpDSP
 
         void reset() noexcept
         {
-            nfbState      = 0.0;
-            ulScreenFb    = 0.0;
-            piHpState     = 0.0;
-            otSubState    = 0.0;
-            otCoreState   = 0.0;
-            otHfState     = 0.0;
-            outDcState    = 0.0;
-            otPrevH       = 0.0;
-            otMirr        = 0.0;
-            coneEnv       = 0.0;
-            lowSplitState = 0.0;
+            nfbState    = 0.0;
+            ulScreenFb  = 0.0;
+            piHpState   = 0.0;
+            otSubState  = 0.0;
+            otCoreState = 0.0;
+            otHfState   = 0.0;
+            outDcState  = 0.0;
+            otPrevH     = 0.0;
+            otMirr      = 0.0;
             ltpSatP.reset();
             ltpSatN.reset();
             tube6L6Pos.reset();
             tube6L6Neg.reset();
             otCoreSat.reset();
-            coneSat.reset();
             for (int i = 0; i < 2; ++i)
                 rlZ1[i] = rlZ2[i] = 0.0;
         }
 
         void sanitize() noexcept
         {
-            nfbState      = flushDenormal(nfbState);
-            ulScreenFb    = flushDenormal(ulScreenFb);
-            piHpState     = flushDenormal(piHpState);
-            otSubState    = flushDenormal(otSubState);
-            otCoreState   = flushDenormal(otCoreState);
-            otHfState     = flushDenormal(otHfState);
-            outDcState    = flushDenormal(outDcState);
-            otPrevH       = flushDenormal(otPrevH);
-            otMirr        = flushDenormal(otMirr);
-            coneEnv       = flushDenormal(coneEnv);
-            lowSplitState = flushDenormal(lowSplitState);
+            nfbState    = flushDenormal(nfbState);
+            ulScreenFb  = flushDenormal(ulScreenFb);
+            piHpState   = flushDenormal(piHpState);
+            otSubState  = flushDenormal(otSubState);
+            otCoreState = flushDenormal(otCoreState);
+            otHfState   = flushDenormal(otHfState);
+            outDcState  = flushDenormal(outDcState);
+            otPrevH     = flushDenormal(otPrevH);
+            otMirr      = flushDenormal(otMirr);
             for (int i = 0; i < 2; ++i)
             {
                 rlZ1[i] = flushDenormal(rlZ1[i]);
@@ -1388,7 +1400,7 @@ namespace VintageAmpDSP
             return rc;
         }
 
-        inline double processSample(double x, bool cabSimOn, const RailCache& rc,
+        inline double processSample(double x, const RailCache& rc,
                                     const AdaaTanhLUT::Entry* lut,
                                     double& currentAcc) noexcept
         {
@@ -1404,13 +1416,13 @@ namespace VintageAmpDSP
             // 2. Closed-Loop Global Negative Feedback (v9.4)
             const double nfbBeta = currentMod ? 0.22 : 0.29;
 
-            // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
+            // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled)
             const double piDiff = piCoupled - nfbBeta * nfbState;
             const double ltpP = rc.ltpPHeadroom * ltpSatP.process(( piDiff + rc.ltpBiasP) * rc.invLtpP, lut);
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap (v9.4)
+            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap
             const double ulLocalBeta   = currentMod ? 0.08 : 0.13;
             const double openLoopDrive = currentMod ? 2.26 : 2.20;
             const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
@@ -1469,7 +1481,7 @@ namespace VintageAmpDSP
             const double powerOut = vHf + otHfState;
             otHfState = powerOut + vHf;
 
-            // 6. Reactive 4x10" CTS Speaker Impedance Load
+            // 6. Reactive 4x10" CTS Speaker Impedance Load (stays active in DI mode too!)
             double loadedOut = powerOut;
             for (int i = 0; i < 2; ++i)
             {
@@ -1488,10 +1500,7 @@ namespace VintageAmpDSP
             const double vDcOut = (loadedOut - outDcState) * outDcG;
             const double dcLp   = vDcOut + outDcState;
             outDcState = dcLp + vDcOut;
-            const double out = (loadedOut - dcLp) * modLevelMatch;
-
-            (void)cabSimOn;
-            return out;
+            return (loadedOut - dcLp) * modLevelMatch;
         }
 
     private:
@@ -1499,8 +1508,7 @@ namespace VintageAmpDSP
         {
             const double resGainDb = crossfireMod ? 1.05 : 1.15;
             const double indGainDb = crossfireMod ? 0.85 : 0.75;
-
-            modLevelMatch = crossfireMod ? 0.72 : 0.92;
+            modLevelMatch = crossfireMod ? 0.74 : 0.92;
 
             calcRlPeaking(0, 102.0,  2.7, resGainDb);
             calcRlPeaking(1, 2900.0, 1.2, indGainDb);
@@ -1557,15 +1565,1363 @@ namespace VintageAmpDSP
         AdaaLinearKnee tube6L6Pos;
         AdaaLinearKnee tube6L6Neg;
         AdAaSymSat     otCoreSat;
-        AdAaSymSat     coneSat;
 
         double rlB0[2] = { 1.0, 1.0 }, rlB1[2] = { 0.0, 0.0 }, rlB2[2] = { 0.0, 0.0 };
         double rlA1[2] = { 0.0, 0.0 }, rlA2[2] = { 0.0, 0.0 };
         double rlZ1[2] = { 0.0, 0.0 }, rlZ2[2] = { 0.0, 0.0 };
-
-        double coneEnv = 0.0;
-        double lowSplitG = 0.0027;
-        double lowSplitState = 0.0;
-        double ctsAttackAlpha = 0.00035, ctsReleaseAlpha = 0.000055;
     };
-// ==================== 여기까지 교체 (바로 아래에 constexpr double kSupaCtsIrSampleRate 가 오면 끝!) ====================
+
+    // --------------------------------------------------------------------------
+    // 1x Base-Rate Dynamic 4x10" CTS Open-Back Cabinet & Console Mic Preamp (v9.4)
+    //   - Completely bit-bypassed & reset when CAB SIM OFF (for external IRs / NAM DI)
+    //   - Raw, woody 4x10" CTS paper-cone bark + 6-tap open-back baffle reflections
+    //   - Opened Le (13.5->9.2 kHz) and Post-LPF (10.8 kHz) to eliminate over-smoothing
+    // --------------------------------------------------------------------------
+    class DynamicSpeakerStage
+    {
+    public:
+        static constexpr int kNumBiquads = 10;
+        static constexpr size_t kReflBufSize = 1024;
+        static constexpr size_t kReflMask    = kReflBufSize - 1;
+
+        void prepare(double baseFs)
+        {
+            fs = std::max(8000.0, baseFs);
+
+            // Thermal compression + Duffing <165 Hz split
+            thermAtk = timeConstantToAlpha(0.28, fs);
+            thermRel = timeConstantToAlpha(0.95, fs);
+            const double kLf = std::tan(std::min(kPi * 165.0 / fs, 1.45));
+            lfSplitG = kLf / (1.0 + kLf);
+
+            // 10" CTS paper cone breakup band (1.75 .. 3.2 kHz)
+            const double kMidHp = std::tan(std::min(kPi * 1750.0 / fs, 1.45));
+            const double kMidLp = std::tan(std::min(kPi * 3200.0 / fs, 1.45));
+            midHpG = kMidHp / (1.0 + kMidHp);
+            midLpG = kMidLp / (1.0 + kMidLp);
+
+            // v9.4 Dynamic Voice-Coil Le Inductance (13.5 kHz open -> 9.2 kHz closed)
+            const double kLeHi = std::tan(std::min(kPi * std::min(13500.0, fs * 0.43) / fs, 1.45));
+            const double kLeLo = std::tan(std::min(kPi * std::min(9200.0,  fs * 0.40) / fs, 1.45));
+            leGOpen   = kLeHi / (1.0 + kLeHi);
+            leGClosed = kLeLo / (1.0 + kLeLo);
+            excAtk    = timeConstantToAlpha(0.010, fs);
+            excRel    = timeConstantToAlpha(0.080, fs);
+
+            // 6-tap open-back baffle & floor diffraction reflections
+            const std::array<double, 6> tapMs { 0.42, 0.88, 1.44, 2.18, 4.15, 6.45 };
+            for (size_t i = 0; i < 6; ++i)
+                reflTaps[i] = std::clamp(tapMs[i] * 0.001 * fs, 1.0, static_cast<double>(kReflBufSize - 2));
+            const double kReflLp = std::tan(std::min(kPi * 2900.0 / fs, 1.45));
+            reflLpG = kReflLp / (1.0 + kReflLp);
+
+            // Console Transformer Mic Preamp (<145 Hz Iron + 8 Hz DC guard)
+            const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
+            ironLpG = kIron / (1.0 + kIron);
+            const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
+            postDcG = kPostDc / (1.0 + kPostDc);
+
+            // 4x10" Open-Back CTS Alnico Voicing + Studio Console Finishing
+            calcHighPass(0, 50.0, 0.7071);        // Subsonic console guard
+            calcHighPass(1, 76.0, 0.86);          // 4x10" open-back dipole low rolloff
+            calcPeaking (2, 112.0, 1.85,  2.40);  // 4x10" CTS acoustic cabinet punch
+            calcPeaking (3, 285.0, 1.25, -0.65);  // Keeps woody 4x10" bark, trims mud
+            calcPeaking (4, 620.0, 1.40, -1.90);  // Open-back clarity scoop
+            calcPeaking (5, 1950.0, 1.55, 2.35);  // Raw CTS 10" upper-mid bite
+            calcPeaking (6, 3350.0, 1.80, 1.65);  // Crisp Strat pick presence
+            calcLowPass (7, 5400.0, 0.78);        // Authentic 10" speaker cone rolloff
+            calcHighShelf(8, 10200.0, 0.70, 1.05);// Console air sheen
+            calcLowPass (9, 10800.0, 0.62);       // v9.4 wide anti-fizz top without dullness
+
+            reset();
+        }
+
+        void reset() noexcept
+        {
+            thermEnv = 0.0;
+            excursionEnv = 0.0;
+            lfState = midHpState = midLpState = leLpState = 0.0;
+            reflLpState = ironLpState = postDcState = 0.0;
+            reflWriteIdx = 0;
+            reflBuf.fill(0.0);
+            coneMidSat.reset();
+            ironSat.reset();
+            for (int i = 0; i < kNumBiquads; ++i)
+                z1[i] = z2[i] = 0.0;
+        }
+
+        void sanitize() noexcept
+        {
+            thermEnv     = flushDenormal(thermEnv);
+            excursionEnv = flushDenormal(excursionEnv);
+            lfState      = flushDenormal(lfState);
+            midHpState   = flushDenormal(midHpState);
+            midLpState   = flushDenormal(midLpState);
+            leLpState    = flushDenormal(leLpState);
+            reflLpState  = flushDenormal(reflLpState);
+            ironLpState  = flushDenormal(ironLpState);
+            postDcState  = flushDenormal(postDcState);
+            for (int i = 0; i < kNumBiquads; ++i)
+            {
+                z1[i] = flushDenormal(z1[i]);
+                z2[i] = flushDenormal(z2[i]);
+            }
+        }
+
+        inline double processSample(double x, bool crossfireMod,
+                                    const AdaaTanhLUT::Entry* lut) noexcept
+        {
+            if (!std::isfinite(x))
+                x = 0.0;
+
+            // 1. Voice-coil thermal compression
+            const double energy = x * x;
+            thermEnv += ((energy > thermEnv) ? thermAtk : thermRel) * (energy - thermEnv);
+            const double compX = x / (1.0 + std::min(0.14, thermEnv * 0.12));
+
+            // 2. Sub-165 Hz Duffing cone-suspension stiffness
+            const double vLf = (compX - lfState) * lfSplitG;
+            const double lf  = vLf + lfState;
+            lfState = lf + vLf;
+            const double hf = compX - lf;
+            double mech = (lf / (1.0 + 0.055 * lf * lf)) + hf;
+
+            // 3. 10" CTS Paper Cone Breakup ("Cone Cry", v9.4 raw grit)
+            const double vMhp = (mech - midHpState) * midHpG;
+            const double mHpLp = vMhp + midHpState;
+            midHpState = mHpLp + vMhp;
+            const double midHi = mech - mHpLp;
+
+            const double vMlp = (midHi - midLpState) * midLpG;
+            const double midBand = vMlp + midLpState;
+            midLpState = midBand + vMlp;
+
+            const double midDrv  = midBand * 1.05;
+            const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * midDrv, lut) * (1.0 / 1.05) - midBand;
+            mech += midHarm * (crossfireMod ? 0.15 : 0.19);
+
+            // 4. Dynamic Voice-Coil Inductance (Le) HF Rounding (v9.4 open attack)
+            const double absX = std::abs(mech);
+            excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
+            const double leMod = std::clamp(excursionEnv * 0.22, 0.0, 1.0);
+            const double leG = leGOpen + leMod * (leGClosed - leGOpen);
+            const double vLe = (mech - leLpState) * leG;
+            double spk = vLe + leLpState;
+            leLpState = spk + vLe;
+
+            // 5. 4x10" CTS Open-Back Cabinet Frequency Shaping (biquads 0..7)
+            for (int i = 0; i < 8; ++i)
+            {
+                const double y = b0[i] * spk + z1[i];
+                z1[i] = b1[i] * spk - a1[i] * y + z2[i];
+                z2[i] = b2[i] * spk - a2[i] * y;
+                spk = y;
+            }
+
+            // 6. 6-Tap Open-Back & Baffle Diffraction Reflections
+            reflBuf[reflWriteIdx] = spk;
+            auto readTap = [this](double dSamp) noexcept
+            {
+                const size_t dInt = static_cast<size_t>(dSamp);
+                const double frac = dSamp - static_cast<double>(dInt);
+                const size_t i0 = (reflWriteIdx - dInt) & kReflMask;
+                const size_t i1 = (i0 - 1u) & kReflMask;
+                return reflBuf[i0] + frac * (reflBuf[i1] - reflBuf[i0]);
+            };
+            const double t0 = readTap(reflTaps[0]);
+            const double t1 = readTap(reflTaps[1]);
+            const double t2 = readTap(reflTaps[2]);
+            const double t3 = readTap(reflTaps[3]);
+            const double t4 = readTap(reflTaps[4]);
+            const double t5 = readTap(reflTaps[5]);
+            reflWriteIdx = (reflWriteIdx + 1u) & kReflMask;
+
+            const double rawRefl = t1 * 0.075 - t2 * 0.048 + t3 * 0.042 + t4 * 0.048 - t5 * 0.032;
+            const double vRefl = (rawRefl - reflLpState) * reflLpG;
+            const double filtRefl = vRefl + reflLpState;
+            reflLpState = filtRefl + vRefl;
+
+            double cabOut = (spk - t0 * 0.045 + filtRefl) * 0.96;
+
+            // 7. Vintage Console Transformer Mic Preamp (<145 Hz Iron + Air + Post LPF + 8 Hz DC)
+            const double vIr = (cabOut - ironLpState) * ironLpG;
+            const double irLf = vIr + ironLpState;
+            ironLpState = irLf + vIr;
+            const double irHf = cabOut - irLf;
+            const double irSat = ironSat.process(irLf * 1.15 + 0.04 * irLf * irLf, lut) * (1.0 / 1.15);
+            double consOut = irSat + irHf;
+
+            for (int i = 8; i < kNumBiquads; ++i)
+            {
+                const double y = b0[i] * consOut + z1[i];
+                z1[i] = b1[i] * consOut - a1[i] * y + z2[i];
+                z2[i] = b2[i] * consOut - a2[i] * y;
+                consOut = y;
+            }
+
+            const double vDc = (consOut - postDcState) * postDcG;
+            const double dcLp = vDc + postDcState;
+            postDcState = dcLp + vDc;
+            return consOut - dcLp;
+        }
+
+    private:
+        void setBiquad(int idx, double nb0, double nb1, double nb2, double na0, double na1, double na2) noexcept
+        {
+            const double invA0 = 1.0 / na0;
+            b0[idx] = nb0 * invA0;
+            b1[idx] = nb1 * invA0;
+            b2[idx] = nb2 * invA0;
+            a1[idx] = na1 * invA0;
+            a2[idx] = na2 * invA0;
+        }
+
+        void calcLowPass(int idx, double fc, double Q) noexcept
+        {
+            if (fc >= fs * 0.45) { setBiquad(idx, 1, 0, 0, 1, 0, 0); return; }
+            const double w0 = 2.0 * kPi * fc / fs;
+            const double c  = std::cos(w0);
+            const double al = std::sin(w0) / (2.0 * Q);
+            setBiquad(idx, (1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + al, -2.0 * c, 1.0 - al);
+        }
+
+        void calcHighPass(int idx, double fc, double Q) noexcept
+        {
+            if (fc >= fs * 0.45) { setBiquad(idx, 1, 0, 0, 1, 0, 0); return; }
+            const double w0 = 2.0 * kPi * fc / fs;
+            const double c  = std::cos(w0);
+            const double al = std::sin(w0) / (2.0 * Q);
+            setBiquad(idx, (1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + al, -2.0 * c, 1.0 - al);
+        }
+
+        void calcPeaking(int idx, double fc, double Q, double gainDB) noexcept
+        {
+            if (fc >= fs * 0.45) { setBiquad(idx, 1, 0, 0, 1, 0, 0); return; }
+            const double A  = std::pow(10.0, gainDB / 40.0);
+            const double w0 = 2.0 * kPi * fc / fs;
+            const double c  = std::cos(w0);
+            const double al = std::sin(w0) / (2.0 * Q);
+            setBiquad(idx, 1.0 + al * A, -2.0 * c, 1.0 - al * A, 1.0 + al / A, -2.0 * c, 1.0 - al / A);
+        }
+
+        void calcHighShelf(int idx, double fc, double Q, double gainDB) noexcept
+        {
+            if (fc >= fs * 0.45) { setBiquad(idx, 1, 0, 0, 1, 0, 0); return; }
+            const double A   = std::pow(10.0, gainDB / 40.0);
+            const double w0  = 2.0 * kPi * fc / fs;
+            const double c   = std::cos(w0);
+            const double al  = std::sin(w0) / (2.0 * Q);
+            const double sqA = 2.0 * std::sqrt(A) * al;
+            setBiquad(idx,
+                      A * ((A + 1.0) + (A - 1.0) * c + sqA),
+                      -2.0 * A * ((A - 1.0) + (A + 1.0) * c),
+                      A * ((A + 1.0) + (A - 1.0) * c - sqA),
+                      (A + 1.0) - (A - 1.0) * c + sqA,
+                      2.0 * ((A - 1.0) - (A + 1.0) * c),
+                      (A + 1.0) - (A - 1.0) * c - sqA);
+        }
+
+        double fs = 48000.0;
+        double thermAtk = 0.001, thermRel = 0.0002, thermEnv = 0.0;
+        double lfSplitG = 0.01, lfState = 0.0;
+        double midHpG = 0.1, midHpState = 0.0;
+        double midLpG = 0.2, midLpState = 0.0;
+        double leGOpen = 0.5, leGClosed = 0.35, leLpState = 0.0;
+        double excAtk = 0.002, excRel = 0.0003, excursionEnv = 0.0;
+
+        std::array<double, kReflBufSize> reflBuf {};
+        std::array<double, 6> reflTaps { 20.0, 42.0, 69.0, 104.0, 199.0, 310.0 };
+        size_t reflWriteIdx = 0;
+        double reflLpG = 0.15, reflLpState = 0.0;
+
+        double ironLpG = 0.01, ironLpState = 0.0;
+        double postDcG = 0.001, postDcState = 0.0;
+
+        AdAaSymSat coneMidSat;
+        AdAaSymSat ironSat;
+
+        std::array<double, kNumBiquads> b0 {}, b1 {}, b2 {}, a1 {}, a2 {}, z1 {}, z2 {};
+    };
+
+    // --------------------------------------------------------------------------
+    // Phase-Safe True Stereo Studio Room Ambience (1x Base Rate, Bypassable at 0%)
+    // --------------------------------------------------------------------------
+    class PhaseSafeStereoRoom
+    {
+    public:
+        void prepare(double baseFs)
+        {
+            fs = std::max(8000.0, baseFs);
+            const std::array<double, 4> msL { 11.3, 17.9, 25.4, 34.7 };
+            const std::array<double, 4> msR { 13.1, 19.7, 28.3, 37.9 };
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const size_t lL = std::max<size_t>(16, static_cast<size_t>(std::round(msL[i] * 0.001 * fs)));
+                const size_t lR = std::max<size_t>(16, static_cast<size_t>(std::round(msR[i] * 0.001 * fs)));
+                bufL[i].assign(lL, 0.0);
+                bufR[i].assign(lR, 0.0);
+                idxL[i] = idxR[i] = 0;
+            }
+            const double kLp = std::tan(std::min(kPi * 4200.0 / fs, 1.45));
+            dampG = kLp / (1.0 + kLp);
+            const double kHp = std::tan(std::min(kPi * 140.0 / fs, 1.45));
+            hpG = kHp / (1.0 + kHp);
+            mixAlpha = timeConstantToAlpha(0.015, fs);
+            reset();
+        }
+
+        void reset() noexcept
+        {
+            for (size_t i = 0; i < 4; ++i)
+            {
+                std::fill(bufL[i].begin(), bufL[i].end(), 0.0);
+                std::fill(bufR[i].begin(), bufR[i].end(), 0.0);
+                idxL[i] = idxR[i] = 0;
+            }
+            lpL = lpR = hpL = hpR = 0.0;
+            active = false;
+        }
+
+        void sanitize() noexcept
+        {
+            lpL = flushDenormal(lpL);
+            lpR = flushDenormal(lpR);
+            hpL = flushDenormal(hpL);
+            hpR = flushDenormal(hpR);
+        }
+
+        void setTargetMix(double target, bool snap = false) noexcept
+        {
+            mixTarget = std::clamp(target, 0.0, 1.0);
+            if (snap) mixCurrent = mixTarget;
+        }
+
+        inline void processSample(double monoIn, double& outL, double& outR) noexcept
+        {
+            mixCurrent += mixAlpha * (mixTarget - mixCurrent);
+            if (mixCurrent <= 1.0e-5 || bufL[0].empty())
+            {
+                if (active) reset();
+                outL = monoIn;
+                outR = monoIn;
+                return;
+            }
+
+            active = true;
+            double sumL = 0.0;
+            double sumR = 0.0;
+            constexpr std::array<double, 4> gains { 0.42, -0.31, 0.24, -0.18 };
+            for (size_t i = 0; i < 4; ++i)
+            {
+                const double dL = bufL[i][idxL[i]];
+                const double dR = bufR[i][idxR[i]];
+                bufL[i][idxL[i]] = monoIn + dR * 0.22;
+                bufR[i][idxR[i]] = monoIn - dL * 0.22;
+                if (++idxL[i] >= bufL[i].size()) idxL[i] = 0;
+                if (++idxR[i] >= bufR[i].size()) idxR[i] = 0;
+                sumL += dL * gains[i];
+                sumR += dR * gains[i];
+            }
+
+            const double vLpL = (sumL - lpL) * dampG;
+            const double yLpL = vLpL + lpL; lpL = yLpL + vLpL;
+            const double vHpL = (yLpL - hpL) * hpG;
+            const double hLpL = vHpL + hpL; hpL = hLpL + vHpL;
+            const double wetL = yLpL - hLpL;
+
+            const double vLpR = (sumR - lpR) * dampG;
+            const double yLpR = vLpR + lpR; lpR = yLpR + vLpR;
+            const double vHpR = (yLpR - hpR) * hpG;
+            const double hLpR = vHpR + hpR; hpR = hLpR + vHpR;
+            const double wetR = yLpR - hLpR;
+
+            const double wetAmt = mixCurrent * 0.42;
+            outL = monoIn + wetL * wetAmt;
+            outR = monoIn + wetR * wetAmt;
+        }
+
+    private:
+        double fs = 48000.0;
+        double mixCurrent = 0.12, mixTarget = 0.12, mixAlpha = 0.0014;
+        double dampG = 0.22, hpG = 0.01;
+        double lpL = 0.0, lpR = 0.0, hpL = 0.0, hpR = 0.0;
+        std::array<std::vector<double>, 4> bufL, bufR;
+        std::array<size_t, 4> idxL {}, idxR {};
+        bool active = false;
+    };
+} // namespace VintageAmpDSP
+
+// ==============================================================================
+// AUDIO PROCESSOR (Single-Pass Adaptive Oversampling + Lock-Free Telemetry)
+// ==============================================================================
+class CrossfireAmpAudioProcessor : public juce::AudioProcessor
+{
+public:
+    CrossfireAmpAudioProcessor()
+        : AudioProcessor(BusesProperties()
+              .withInput("Input",   juce::AudioChannelSet::stereo(), true)
+              .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+          apvts(*this, nullptr, "PARAMETERS", createParameterLayout())
+    {
+        pInTrim    = apvts.getRawParameterValue("inTrim");
+        pBright    = apvts.getRawParameterValue("bright");
+        pVolume    = apvts.getRawParameterValue("volume");
+        pTreble    = apvts.getRawParameterValue("treble");
+        pMiddle    = apvts.getRawParameterValue("middle");
+        pBass      = apvts.getRawParameterValue("bass");
+        pReverb    = apvts.getRawParameterValue("reverb");
+        pSpeed     = apvts.getRawParameterValue("speed");
+        pIntensity = apvts.getRawParameterValue("intensity");
+        pMod       = apvts.getRawParameterValue("mod");
+        pCabSim    = apvts.getRawParameterValue("cabSim");
+        pRoom      = apvts.getRawParameterValue("room");
+        pOutput    = apvts.getRawParameterValue("output");
+        pPower     = apvts.getRawParameterValue("power");
+    }
+
+    ~CrossfireAmpAudioProcessor() override = default;
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
+    {
+        std::vector<std::unique_ptr<juce::RangedAudioParameter>> params;
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("inTrim"), "In Trim",
+            juce::NormalisableRange<float>(-12.0f, 12.0f, 0.1f), 0.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            Compat::makeParamID("bright"), "Bright", false));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("volume"), "Volume",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 5.5f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("treble"), "Treble",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 5.5f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("middle"), "Middle",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 5.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("bass"), "Bass",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 4.5f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("reverb"), "Reverb",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 2.5f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("speed"), "Speed",
+            juce::NormalisableRange<float>(1.0f, 10.0f, 0.05f), 4.5f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("intensity"), "Intensity",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 0.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            Compat::makeParamID("mod"), "Diaz Mod", false));
+
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            Compat::makeParamID("cabSim"), "Cab Sim", true));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("room"), "Room",
+            juce::NormalisableRange<float>(0.0f, 100.0f, 1.0f), 12.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterFloat>(
+            Compat::makeParamID("output"), "Output",
+            juce::NormalisableRange<float>(0.0f, 10.0f, 0.05f), 6.0f));
+
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            Compat::makeParamID("power"), "Power", true));
+
+        return { params.begin(), params.end() };
+    }
+
+    const juce::String getName() const override { return JucePlugin_Name; }
+    bool acceptsMidi() const override  { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 1.5; }
+
+    int getNumPrograms() override    { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override
+    {
+        const auto mainOut = layouts.getMainOutputChannelSet();
+        const auto mainIn  = layouts.getMainInputChannelSet();
+        if (mainOut != juce::AudioChannelSet::mono() && mainOut != juce::AudioChannelSet::stereo())
+            return false;
+        if (mainIn != juce::AudioChannelSet::mono() && mainIn != juce::AudioChannelSet::stereo())
+            return false;
+        return true;
+    }
+
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override
+    {
+        baseFs = std::max(8000.0, sampleRate);
+        preparedMaxBlockSize = std::max(2048, samplesPerBlock);
+
+        // Adaptive single-pass oversampling targeting ~176.4 / 192 kHz
+        if (baseFs <= 60000.0)       osStages = 2; // 4x
+        else if (baseFs <= 120000.0) osStages = 1; // 2x
+        else                         osStages = 0; // 1x
+
+        osFactor = 1 << osStages;
+        osFs = baseFs * static_cast<double>(osFactor);
+
+        if (osStages > 0)
+        {
+            oversampler = std::make_unique<juce::dsp::Oversampling<double>>(
+                1, static_cast<size_t>(osStages),
+                juce::dsp::Oversampling<double>::filterHalfBandPolyphaseIIR, true);
+            oversampler->initProcessing(static_cast<size_t>(preparedMaxBlockSize));
+            oversampler->reset();
+            setLatencySamples(static_cast<int>(std::round(oversampler->getLatencyInSamples())));
+        }
+        else
+        {
+            oversampler.reset();
+            setLatencySamples(0);
+        }
+
+        monoWorkBuffer.setSize(1, preparedMaxBlockSize, false, true, true);
+        reverbWetBuffer.assign(static_cast<size_t>(preparedMaxBlockSize), 0.0);
+
+        // Prepare DSP blocks
+        bPlusLadder.prepare(baseFs);
+        inputStopper.prepare(osFs);
+        v2aPreamp.prepare(osFs);
+        toneStack.prepare(osFs);
+        volBright.prepare(osFs);
+        v2bRecovery.prepare(osFs);
+        dryShimmer.prepare(osFs);
+        springReverb.prepare(baseFs);
+        v4bReverbRecovery.prepare(osFs);
+        optoTremolo.prepare(osFs);
+        powerAmp.prepare(osFs);
+        speakerStage.prepare(baseFs);
+        stereoRoom.prepare(baseFs);
+
+        inTrimSmoothed.reset(baseFs, 0.015);
+        outGainSmoothed.reset(baseFs, 0.015);
+        powerFadeSmoothed.reset(baseFs, 0.012);
+
+        const bool modOn = pMod->load() > 0.5f;
+        const bool pwrOn = pPower->load() > 0.5f;
+        inTrimSmoothed.setCurrentAndTargetValue(
+            std::pow(10.0, static_cast<double>(pInTrim->load()) / 20.0) * VintageAmpDSP::kHiZInputCalibrationGain);
+        outGainSmoothed.setCurrentAndTargetValue(
+            VintageAmpDSP::computeMasterGain(static_cast<double>(pOutput->load())));
+        powerFadeSmoothed.setCurrentAndTargetValue(pwrOn ? 1.0 : 0.0);
+
+        applyModCascade(modOn);
+        powerAmp.setConfiguration(modOn);
+        toneStack.updateCoefficients(
+            static_cast<double>(pTreble->load()) * 0.1,
+            static_cast<double>(pMiddle->load()) * 0.1,
+            static_cast<double>(pBass->load())   * 0.1, modOn, true);
+        volBright.setTarget(
+            static_cast<double>(pVolume->load()) * 0.1,
+            pBright->load() > 0.5f, modOn, true);
+        springReverb.setTargetMix(static_cast<double>(pReverb->load()) * 0.1, true);
+        stereoRoom.setTargetMix(static_cast<double>(pRoom->load()) * 0.01, true);
+
+        lastModApplied = modOn;
+        wasCabActive   = (pCabSim->load() > 0.5f);
+        wasPowerOff    = !pwrOn;
+        prevRevWet     = 0.0;
+        inputPeakAtomic.store(0.0f, std::memory_order_relaxed);
+    }
+
+    void releaseResources() override {}
+
+    void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override
+    {
+        juce::ScopedNoDenormals noDenormals;
+        (void)midiMessages;
+
+        const int totalIn  = getTotalNumInputChannels();
+        const int totalOut = getTotalNumOutputChannels();
+        const int numSamples = buffer.getNumSamples();
+
+        for (int ch = 2; ch < totalOut; ++ch)
+            buffer.clear(ch, 0, numSamples);
+
+        if (numSamples <= 0 || totalOut <= 0)
+            return;
+
+        const bool  powerOn   = pPower->load()  > 0.5f;
+        const bool  modOn     = pMod->load()    > 0.5f;
+        const bool  brightOn  = pBright->load() > 0.5f;
+        const bool  cabSimOn  = pCabSim->load() > 0.5f;
+        const double inTrimDb = static_cast<double>(pInTrim->load());
+        const double volNorm  = static_cast<double>(pVolume->load()) * 0.1;
+        const double trebNorm = static_cast<double>(pTreble->load()) * 0.1;
+        const double midNorm  = static_cast<double>(pMiddle->load()) * 0.1;
+        const double bassNorm = static_cast<double>(pBass->load())   * 0.1;
+        const double revNorm  = static_cast<double>(pReverb->load()) * 0.1;
+        const double spdDial  = static_cast<double>(pSpeed->load());
+        const double intNorm  = static_cast<double>(pIntensity->load()) * 0.1;
+        const double roomNorm = static_cast<double>(pRoom->load()) * 0.01;
+        const double outDial  = static_cast<double>(pOutput->load());
+
+        powerFadeSmoothed.setTargetValue(powerOn ? 1.0 : 0.0);
+
+        // True zero-CPU idle skip when powered off and fade completed
+        if (!powerOn && !powerFadeSmoothed.isSmoothing() && powerFadeSmoothed.getCurrentValue() < 1.0e-5)
+        {
+            if (!wasPowerOff)
+            {
+                resetAllDsp(modOn);
+                wasPowerOff = true;
+            }
+            for (int ch = 0; ch < std::min(2, totalOut); ++ch)
+                buffer.clear(ch, 0, numSamples);
+            inputPeakAtomic.store(0.0f, std::memory_order_relaxed);
+            return;
+        }
+        wasPowerOff = false;
+
+        if (modOn != lastModApplied)
+        {
+            applyModCascade(modOn);
+            powerAmp.setConfiguration(modOn);
+            lastModApplied = modOn;
+        }
+
+        const double trimLinear = std::pow(10.0, inTrimDb / 20.0);
+        inTrimSmoothed.setTargetValue(trimLinear * VintageAmpDSP::kHiZInputCalibrationGain);
+        outGainSmoothed.setTargetValue(VintageAmpDSP::computeMasterGain(outDial));
+
+        toneStack.updateCoefficients(trebNorm, midNorm, bassNorm, modOn, false);
+        volBright.setTarget(volNorm, brightOn, modOn, false);
+        springReverb.setTargetMix(revNorm, false);
+        const double tremHz = 1.4 + 0.72 * std::pow(std::clamp((spdDial - 1.0) / 9.0, 0.0, 1.0), 1.35) * 8.6;
+        optoTremolo.setSpeed(tremHz);
+        stereoRoom.setTargetMix(cabSimOn ? roomNorm : 0.0, false);
+
+        const auto* lut = VintageAmpDSP::AdaaTanhLUT::getTable();
+        float blockPeakIn = 0.0f;
+
+        // Chunk loop guarantees safety even if host sends a block > preparedMaxBlockSize
+        int offset = 0;
+        while (offset < numSamples)
+        {
+            const int chunk = std::min(preparedMaxBlockSize, numSamples - offset);
+            double* workPtr = monoWorkBuffer.getWritePointer(0);
+
+            const float* inL = (totalIn >= 1) ? buffer.getReadPointer(0, offset) : nullptr;
+            const float* inR = (totalIn >= 2) ? buffer.getReadPointer(1, offset) : nullptr;
+
+            // 1. Gather mono input, measure pre-calibration trimmed peak for LED, apply +9 dB ref calibration
+            for (int i = 0; i < chunk; ++i)
+            {
+                double x = 0.0;
+                if (inL != nullptr && inR != nullptr)
+                    x = 0.5 * (static_cast<double>(inL[i]) + static_cast<double>(inR[i]));
+                else if (inL != nullptr)
+                    x = static_cast<double>(inL[i]);
+
+                if (!std::isfinite(x))
+                    x = 0.0;
+
+                const float trimmedAbs = static_cast<float>(std::abs(x * trimLinear));
+                if (trimmedAbs > blockPeakIn)
+                    blockPeakIn = trimmedAbs;
+
+                workPtr[i] = x * inTrimSmoothed.getNextValue();
+            }
+
+            // 2. Single-Pass Oversampled Amp Core (Preamp -> 1x Parallel Reverb -> Tremolo -> 6L6GC UL Power)
+            if (oversampler != nullptr)
+            {
+                juce::dsp::AudioBlock<double> baseBlock(monoWorkBuffer);
+                auto subBlock = baseBlock.getSubBlock(0, static_cast<size_t>(chunk));
+                auto osBlock  = oversampler->processSamplesUp(subBlock);
+                processAmpCoreOS(osBlock.getChannelPointer(0), chunk, modOn, intNorm, lut);
+                oversampler->processSamplesDown(subBlock);
+            }
+            else
+            {
+                processAmpCoreOS(workPtr, chunk, modOn, intNorm, lut);
+            }
+
+            // 3. 1x Base-Rate 4x10" CTS Cab Sim (bit-bypassed when OFF) + Stereo Room + Output
+            float* outL = buffer.getWritePointer(0, offset);
+            float* outR = (totalOut >= 2) ? buffer.getWritePointer(1, offset) : nullptr;
+
+            if (!cabSimOn && wasCabActive)
+            {
+                speakerStage.reset();
+                stereoRoom.reset();
+                wasCabActive = false;
+            }
+            else if (cabSimOn)
+            {
+                wasCabActive = true;
+            }
+
+            for (int i = 0; i < chunk; ++i)
+            {
+                double sig = workPtr[i];
+                if (cabSimOn)
+                    sig = speakerStage.processSample(sig, modOn, lut);
+
+                const double outGain = outGainSmoothed.getNextValue() * powerFadeSmoothed.getNextValue();
+
+                if (outR != nullptr)
+                {
+                    double l = sig;
+                    double r = sig;
+                    if (cabSimOn)
+                        stereoRoom.processSample(sig, l, r);
+
+                    outL[i] = static_cast<float>(VintageAmpDSP::transparentCeiling(l * outGain));
+                    outR[i] = static_cast<float>(VintageAmpDSP::transparentCeiling(r * outGain));
+                }
+                else
+                {
+                    outL[i] = static_cast<float>(VintageAmpDSP::transparentCeiling(sig * outGain));
+                }
+            }
+
+            offset += chunk;
+        }
+
+        // End-of-block denormal hygiene
+        bPlusLadder.sanitize();
+        inputStopper.sanitize();
+        v2aPreamp.sanitize();
+        toneStack.sanitize();
+        volBright.sanitize();
+        v2bRecovery.sanitize();
+        dryShimmer.sanitize();
+        springReverb.sanitize();
+        v4bReverbRecovery.sanitize();
+        optoTremolo.sanitize();
+        powerAmp.sanitize();
+        if (wasCabActive)
+        {
+            speakerStage.sanitize();
+            stereoRoom.sanitize();
+        }
+
+        // Smooth peak hold for UI input LED (Green / Yellow / Red hot-push at -12 dBFS)
+        const float prevPeak = inputPeakAtomic.load(std::memory_order_relaxed);
+        const float smoothedPeak = (blockPeakIn > prevPeak) ? blockPeakIn : (prevPeak * 0.82f + blockPeakIn * 0.18f);
+        inputPeakAtomic.store(smoothedPeak, std::memory_order_relaxed);
+    }
+
+    bool hasEditor() const override { return true; }
+    juce::AudioProcessorEditor* createEditor() override;
+
+    void getStateInformation(juce::MemoryBlock& destData) override
+    {
+        auto state = apvts.copyState();
+        std::unique_ptr<juce::XmlElement> xml(state.createXml());
+        copyXmlToBinary(*xml, destData);
+    }
+
+    void setStateInformation(const void* data, int sizeInBytes) override
+    {
+        std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
+        if (xmlState != nullptr && xmlState->hasTagName(apvts.state.getType()))
+            apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+    }
+
+    juce::AudioProcessorValueTreeState apvts;
+    std::atomic<float> inputPeakAtomic { 0.0f };
+
+private:
+    void applyModCascade(bool crossfireMod) noexcept
+    {
+        if (crossfireMod)
+        {
+            // '78 SupaDupa Authentic Cesar Diaz Mod (v9.4 Raw/Gritty Bite Cascade)
+            v2aPreamp.setCathodeShelf(2.36, 0.92, 1.00);
+            v2aPreamp.setMillerCutoff(22000.0);
+            v2aPreamp.setHeadroom(2.40, 1.28, false);
+            v2aPreamp.setParameters(1.18, 0.17, 0.13);
+
+            v2bRecovery.setCathodeShelf(86.7, 0.68, 1.14);
+            v2bRecovery.setMillerCutoff(21000.0);
+            v2bRecovery.setHeadroom(1.68, 0.92, true);
+            v2bRecovery.setParameters(2.22, 0.28, 0.14);
+
+            v4bReverbRecovery.setCathodeShelf(4.24, 0.90, 1.00);
+            v4bReverbRecovery.setMillerCutoff(20000.0);
+            v4bReverbRecovery.setHeadroom(1.86, 1.06, true);
+            v4bReverbRecovery.setParameters(1.62, 0.24, 0.11);
+        }
+        else
+        {
+            // '78 Silverface 70W Ultralinear Stock (v9.4 Raw/Gritty Bite Cascade)
+            v2aPreamp.setCathodeShelf(4.24, 0.92, 1.00);
+            v2aPreamp.setMillerCutoff(25000.0);
+            v2aPreamp.setHeadroom(2.65, 1.48, false);
+            v2aPreamp.setParameters(1.16, 0.14, 0.11);
+
+            v2bRecovery.setCathodeShelf(4.24, 0.88, 1.00);
+            v2bRecovery.setMillerCutoff(23500.0);
+            v2bRecovery.setHeadroom(1.66, 0.94, true);
+            v2bRecovery.setParameters(2.14, 0.25, 0.12);
+
+            v4bReverbRecovery.setCathodeShelf(4.24, 0.90, 1.00);
+            v4bReverbRecovery.setMillerCutoff(22500.0);
+            v4bReverbRecovery.setHeadroom(1.80, 1.06, true);
+            v4bReverbRecovery.setParameters(1.60, 0.22, 0.10);
+        }
+    }
+
+    void resetAllDsp(bool modOn) noexcept
+    {
+        if (oversampler != nullptr) oversampler->reset();
+        bPlusLadder.reset(modOn);
+        inputStopper.reset();
+        v2aPreamp.reset();
+        toneStack.reset();
+        volBright.reset();
+        v2bRecovery.reset();
+        dryShimmer.reset();
+        springReverb.reset();
+        v4bReverbRecovery.reset();
+        optoTremolo.reset();
+        powerAmp.reset();
+        speakerStage.reset();
+        stereoRoom.reset();
+        prevRevWet = 0.0;
+    }
+
+    void processAmpCoreOS(double* osData, int baseSamples,
+                          bool modOn, double tremIntensity,
+                          const VintageAmpDSP::AdaaTanhLUT::Entry* lut) noexcept
+    {
+        const double invOsFactor = 1.0 / static_cast<double>(osFactor);
+        const bool reverbBypassed = springReverb.isIdle();
+
+        for (int n = 0; n < baseSamples; ++n)
+        {
+            const double b1 = bPlusLadder.b1;
+            const double b2 = bPlusLadder.b2;
+            const double b3 = bPlusLadder.b3;
+            const double b4 = bPlusLadder.b4;
+            const double invB3 = 1.0 / b3;
+            const double invB4 = 1.0 / b4;
+            const auto railCache = VintageAmpDSP::PowerAmpStage::makeRailCache(b1, b2, b3, modOn);
+
+            double revSendAcc = 0.0;
+            double currentAcc = 0.0;
+            const int baseIdx = n * osFactor;
+
+            // Compute 1x wet reverb sample for linear interpolation across this OS frame
+            const double nextRevWet = reverbBypassed ? 0.0 : reverbWetBuffer[static_cast<size_t>(n)];
+            const double wetDelta   = (nextRevWet - prevRevWet) * invOsFactor;
+
+            for (int k = 0; k < osFactor; ++k)
+            {
+                const int idx = baseIdx + k;
+                double s = inputStopper.processSample(osData[idx], modOn);
+
+                // V2A -> '78 Silverface Passive FMV Tone Stack -> Volume/Bright -> V2B
+                s = v2aPreamp.processSample(s, b4, invB4, lut);
+                s = toneStack.processSample(s);
+                s = volBright.processSample(s);
+                s = v2bRecovery.processSample(s, b4, invB4, lut);
+
+                // Tap send for 1x parallel long-tank spring reverb
+                revSendAcc += s;
+
+                // 3.3M // 10pF Dry Shimmer + Interpolated Wet Spring Return -> V4B Recovery
+                const double dryPath = dryShimmer.processSample(s);
+                const double wetPath = reverbBypassed ? 0.0 : (prevRevWet + wetDelta * static_cast<double>(k + 1));
+                s = v4bReverbRecovery.processSample(dryPath + wetPath, b3, invB3, lut);
+
+                // Opto "Roach" Tremolo (auto-bypassed with +9% Diaz lift when MOD ON)
+                s = optoTremolo.processSample(s, tremIntensity, modOn);
+
+                // 70W Ultralinear 6L6GC Push-Pull Power Stage + Schumacher OT + Reactive Load
+                osData[idx] = powerAmp.processSample(s, railCache, lut, currentAcc);
+            }
+
+            // Advance 1x spring reverb tank for the NEXT base sample (1-sample parallel latency, zero double-OS!)
+            if (!reverbBypassed)
+            {
+                prevRevWet = nextRevWet;
+                const double send1x = revSendAcc * invOsFactor;
+                const double nextWetOut = springReverb.processWetOnly(send1x, modOn, b3, invB3, lut);
+                if (n + 1 < baseSamples)
+                    reverbWetBuffer[static_cast<size_t>(n + 1)] = nextWetOut;
+                else
+                    reverbWetBuffer[0] = nextWetOut;
+            }
+            else
+            {
+                prevRevWet = 0.0;
+                reverbWetBuffer[0] = 0.0;
+            }
+
+            // Step 1x Multi-Stage B+1..B+4 Sag & 120/240Hz Ripple Ladder
+            const double avgCurrent = (currentAcc * invOsFactor) * 0.42;
+            bPlusLadder.step(avgCurrent, modOn);
+        }
+    }
+
+    double baseFs = 48000.0;
+    double osFs   = 192000.0;
+    int osStages  = 2;
+    int osFactor  = 4;
+    int preparedMaxBlockSize = 2048;
+
+    std::unique_ptr<juce::dsp::Oversampling<double>> oversampler;
+    juce::AudioBuffer<double> monoWorkBuffer;
+    std::vector<double> reverbWetBuffer;
+    double prevRevWet = 0.0;
+
+    VintageAmpDSP::MultiStageBPlusLadder    bPlusLadder;
+    VintageAmpDSP::InputGridStopper         inputStopper;
+    VintageAmpDSP::TriodeStageZDF           v2aPreamp;
+    VintageAmpDSP::Silverface78ToneStack    toneStack;
+    VintageAmpDSP::VolumeAndBrightStage     volBright;
+    VintageAmpDSP::TriodeStageZDF           v2bRecovery;
+    VintageAmpDSP::DryReverbShimmer         dryShimmer;
+    VintageAmpDSP::DispersiveSpringReverb1x springReverb;
+    VintageAmpDSP::TriodeStageZDF           v4bReverbRecovery;
+    VintageAmpDSP::OptoTremolo              optoTremolo;
+    VintageAmpDSP::PowerAmpStage            powerAmp;
+    VintageAmpDSP::DynamicSpeakerStage      speakerStage;
+    VintageAmpDSP::PhaseSafeStereoRoom      stereoRoom;
+
+    juce::SmoothedValue<double> inTrimSmoothed;
+    juce::SmoothedValue<double> outGainSmoothed;
+    juce::SmoothedValue<double> powerFadeSmoothed;
+
+    std::atomic<float>* pInTrim    = nullptr;
+    std::atomic<float>* pBright    = nullptr;
+    std::atomic<float>* pVolume    = nullptr;
+    std::atomic<float>* pTreble    = nullptr;
+    std::atomic<float>* pMiddle    = nullptr;
+    std::atomic<float>* pBass      = nullptr;
+    std::atomic<float>* pReverb    = nullptr;
+    std::atomic<float>* pSpeed     = nullptr;
+    std::atomic<float>* pIntensity = nullptr;
+    std::atomic<float>* pMod       = nullptr;
+    std::atomic<float>* pCabSim    = nullptr;
+    std::atomic<float>* pRoom      = nullptr;
+    std::atomic<float>* pOutput    = nullptr;
+    std::atomic<float>* pPower     = nullptr;
+
+    bool lastModApplied = false;
+    bool wasCabActive   = true;
+    bool wasPowerOff    = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CrossfireAmpAudioProcessor)
+};
+
+// ==============================================================================
+// VINTAGE '78 SILVERFACE LOOK & FEEL (Skirted Black Knobs + Chrome Toggles)
+// ==============================================================================
+class CrossfireLookAndFeel : public juce::LookAndFeel_V4
+{
+public:
+    void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
+                          float sliderPos, float rotaryStartAngle, float rotaryEndAngle,
+                          juce::Slider& slider) override
+    {
+        const bool isMini = (width <= 54);
+        const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y),
+                                                   static_cast<float>(width), static_cast<float>(height)).reduced(2.0f);
+        const float radius = std::min(bounds.getWidth(), bounds.getHeight()) * 0.5f;
+        const float cx = bounds.getCentreX();
+        const float cy = bounds.getCentreY();
+        const float angle = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
+
+        // Subtle outer dial ticks
+        const int numTicks = isMini ? 9 : 11;
+        for (int i = 0; i < numTicks; ++i)
+        {
+            const float frac = static_cast<float>(i) / static_cast<float>(numTicks - 1);
+            const float a = rotaryStartAngle + frac * (rotaryEndAngle - rotaryStartAngle);
+            const float dx = std::sin(a);
+            const float dy = -std::cos(a);
+            const bool major = (i == 0 || i == numTicks - 1 || i == numTicks / 2);
+            const float r0 = radius * 0.85f;
+            const float r1 = radius * (major ? 1.00f : 0.94f);
+            g.setColour(isMini ? juce::Colour(0xff94a3b8).withAlpha(major ? 0.85f : 0.45f)
+                               : juce::Colour(0xff1e3a5f).withAlpha(major ? 0.85f : 0.50f));
+            g.drawLine(cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1, major ? 1.4f : 0.9f);
+        }
+
+        const float knobR = radius * 0.78f;
+
+        // Cast shadow
+        g.setColour(juce::Colours::black.withAlpha(0.38f));
+        g.fillEllipse(cx - knobR + 1.5f, cy - knobR + 2.5f, knobR * 2.0f, knobR * 2.0f);
+
+        // Black skirted body
+        juce::ColourGradient bodyGrad(juce::Colour(0xff2c313a), cx - knobR, cy - knobR,
+                                      juce::Colour(0xff0b0d11), cx + knobR, cy + knobR, false);
+        g.setGradientFill(bodyGrad);
+        g.fillEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f);
+        g.setColour(juce::Colour(0xff475569).withAlpha(0.7f));
+        g.drawEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f, 1.0f);
+
+        // Silver-aluminum spun center cap (Silverface style)
+        const float capR = knobR * (isMini ? 0.64f : 0.58f);
+        juce::ColourGradient capGrad(juce::Colour(0xfff1f5f9), cx - capR, cy - capR,
+                                     juce::Colour(0xff64748b), cx + capR, cy + capR, false);
+        g.setGradientFill(capGrad);
+        g.fillEllipse(cx - capR, cy - capR, capR * 2.0f, capR * 2.0f);
+
+        // Crisp white pointer line
+        const float pLen0 = capR * 0.35f;
+        const float pLen1 = knobR * 0.92f;
+        const float px = std::sin(angle);
+        const float py = -std::cos(angle);
+        g.setColour(slider.isEnabled() ? juce::Colour(0xfff8fafc) : juce::Colour(0xff64748b));
+        g.drawLine(cx + px * pLen0, cy + py * pLen0, cx + px * pLen1, cy + py * pLen1, isMini ? 2.0f : 2.5f);
+    }
+
+    void drawToggleButton(juce::Graphics& g, juce::ToggleButton& button,
+                          bool isHighlighted, bool isDown) override
+    {
+        (void)isDown;
+        const auto r = button.getLocalBounds().toFloat().reduced(2.0f);
+        const bool on = button.getToggleState();
+        const bool isDarkBar = (button.getComponentID() == "darkToggle");
+
+        const juce::Colour bgOff = isDarkBar ? juce::Colour(0xff1e242d) : juce::Colour(0xffcbd5e1);
+        const juce::Colour bgOn  = (button.getComponentID() == "modToggle")
+                                     ? juce::Colour(0xffb45309)
+                                     : juce::Colour(0xff0284c7);
+
+        g.setColour(on ? bgOn : bgOff);
+        g.fillRoundedRectangle(r, 5.0f);
+
+        g.setColour(isHighlighted ? juce::Colours::white.withAlpha(0.75f)
+                                  : (isDarkBar ? juce::Colour(0xff475569) : juce::Colour(0xff334155)));
+        g.drawRoundedRectangle(r, 5.0f, 1.2f);
+
+        // Status LED dot on the left
+        const float ledR = 3.5f;
+        const float ledX = r.getX() + 10.0f;
+        const float ledY = r.getCentreY();
+        g.setColour(on ? juce::Colour(0xfffef08a) : juce::Colour(0xff334155));
+        g.fillEllipse(ledX - ledR, ledY - ledR, ledR * 2.0f, ledR * 2.0f);
+
+        g.setColour(on ? juce::Colours::white : (isDarkBar ? juce::Colour(0xffcbd5e1) : juce::Colour(0xff0f172a)));
+        g.setFont(Compat::makeFont(10.5f, true));
+        auto textArea = r.withTrimmedLeft(16.0f);
+        g.drawText(button.getButtonText(), textArea, juce::Justification::centred, false);
+    }
+};
+
+// ==============================================================================
+// AUDIO PROCESSOR EDITOR ('78 Silverface Faceplate + Studio Utility Strip)
+// ==============================================================================
+class CrossfireAmpAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                         private juce::Timer
+{
+public:
+    explicit CrossfireAmpAudioProcessorEditor(CrossfireAmpAudioProcessor& p)
+        : AudioProcessorEditor(&p), processor(p)
+    {
+        setLookAndFeel(&lnf);
+
+        auto setupKnob = [this](juce::Slider& s, juce::Label& l, const juce::String& name,
+                                double defaultVal, const juce::Colour& textCol)
+        {
+            s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);
+            s.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+            s.setDoubleClickReturnValue(true, defaultVal);
+            s.setPopupDisplayEnabled(true, false, this);
+            addAndMakeVisible(s);
+
+            l.setText(name, juce::dontSendNotification);
+            l.setFont(Compat::makeFont(10.5f, true));
+            l.setJustificationType(juce::Justification::centred);
+            l.setColour(juce::Label::textColourId, textCol);
+            addAndMakeVisible(l);
+        };
+
+        const juce::Colour sfInk(0xff0f2942);
+        const juce::Colour barInk(0xffcbd5e1);
+
+        setupKnob(volumeSlider,    volumeLabel,    "VOLUME",    5.5, sfInk);
+        setupKnob(trebleSlider,    trebleLabel,    "TREBLE",    5.5, sfInk);
+        setupKnob(middleSlider,    middleLabel,    "MIDDLE",    5.0, sfInk);
+        setupKnob(bassSlider,      bassLabel,      "BASS",      4.5, sfInk);
+        setupKnob(reverbSlider,    reverbLabel,    "REVERB",    2.5, sfInk);
+        setupKnob(speedSlider,     speedLabel,     "SPEED",     4.5, sfInk);
+        setupKnob(intensitySlider, intensityLabel, "INTENSITY", 0.0, sfInk);
+
+        setupKnob(inTrimSlider, inTrimLabel, "IN TRIM", 0.0,  barInk);
+        setupKnob(roomSlider,   roomLabel,   "ROOM",    12.0, barInk);
+        setupKnob(outputSlider, outputLabel, "OUTPUT",  6.0,  barInk);
+
+        inTrimSlider.setTextValueSuffix(" dB");
+        roomSlider.setTextValueSuffix("%");
+
+        auto setupToggle = [this](juce::ToggleButton& b, const juce::String& text, const juce::String& compId)
+        {
+            b.setButtonText(text);
+            b.setComponentID(compId);
+            addAndMakeVisible(b);
+        };
+
+        setupToggle(brightButton, "BRIGHT",   "sfToggle");
+        setupToggle(modButton,    "DIAZ MOD", "modToggle");
+        setupToggle(powerButton,  "POWER",    "darkToggle");
+        setupToggle(cabSimButton, "CAB SIM",  "darkToggle");
+
+        // Create APVTS attachments AFTER widgets
+        attInTrim    = std::make_unique<SliderAtt>(processor.apvts, "inTrim",    inTrimSlider);
+        attVolume    = std::make_unique<SliderAtt>(processor.apvts, "volume",    volumeSlider);
+        attTreble    = std::make_unique<SliderAtt>(processor.apvts, "treble",    trebleSlider);
+        attMiddle    = std::make_unique<SliderAtt>(processor.apvts, "middle",    middleSlider);
+        attBass      = std::make_unique<SliderAtt>(processor.apvts, "bass",      bassSlider);
+        attReverb    = std::make_unique<SliderAtt>(processor.apvts, "reverb",    reverbSlider);
+        attSpeed     = std::make_unique<SliderAtt>(processor.apvts, "speed",     speedSlider);
+        attIntensity = std::make_unique<SliderAtt>(processor.apvts, "intensity", intensitySlider);
+        attRoom      = std::make_unique<SliderAtt>(processor.apvts, "room",      roomSlider);
+        attOutput    = std::make_unique<SliderAtt>(processor.apvts, "output",    outputSlider);
+
+        attBright = std::make_unique<ButtonAtt>(processor.apvts, "bright", brightButton);
+        attMod    = std::make_unique<ButtonAtt>(processor.apvts, "mod",    modButton);
+        attCabSim = std::make_unique<ButtonAtt>(processor.apvts, "cabSim", cabSimButton);
+        attPower  = std::make_unique<ButtonAtt>(processor.apvts, "power",  powerButton);
+
+        startTimerHz(30);
+
+        // MANDATORY: setSize() is always called LAST after all child components exist
+        setSize(960, 310);
+    }
+
+    ~CrossfireAmpAudioProcessorEditor() override
+    {
+        stopTimer();
+        setLookAndFeel(nullptr);
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        const auto full = getLocalBounds().toFloat();
+        const auto topFace = full.withHeight(212.0f);
+        const auto botStrip = full.withTop(212.0f);
+
+        // 1. Brushed '78 Silverface Aluminum Upper Faceplate
+        juce::ColourGradient aluGrad(juce::Colour(0xffe2e8f0), 0.0f, 0.0f,
+                                     juce::Colour(0xffcbd5e1), 0.0f, 212.0f, false);
+        aluGrad.addColour(0.30, juce::Colour(0xfff1f5f9));
+        aluGrad.addColour(0.75, juce::Colour(0xffb8c4d0));
+        g.setGradientFill(aluGrad);
+        g.fillRect(topFace);
+
+        // Subtle horizontal aluminum brush grain
+        g.setColour(juce::Colours::white.withAlpha(0.14f));
+        for (float y = 6.0f; y < 210.0f; y += 4.0f)
+            g.drawHorizontalLine(static_cast<int>(y), 0.0f, full.getWidth());
+
+        // Classic Silverface Blue Border & Divider Lines
+        const juce::Colour sfBlue(0xff0369a1);
+        g.setColour(sfBlue.withAlpha(0.85f));
+        g.drawRect(topFace.reduced(10.0f), 1.6f);
+        g.drawHorizontalLine(54, 18.0f, full.getWidth() - 18.0f);
+
+        // Vertical section dividers (Preamp/EQ | Reverb | Vibrato)
+        g.setColour(sfBlue.withAlpha(0.45f));
+        g.drawVerticalLine(556, 62.0f, 194.0f);
+        g.drawVerticalLine(676, 62.0f, 194.0f);
+
+        // Faceplate Branding (Pure ASCII for MSVC safety)
+        g.setColour(juce::Colour(0xff0c2340));
+        g.setFont(Compat::makeFont(22.0f, true));
+        g.drawText("CROSSFIRE", 24, 14, 180, 32, juce::Justification::centredLeft, false);
+
+        g.setColour(sfBlue);
+        g.setFont(Compat::makeFont(11.5f, true));
+        g.drawText("70W UL SUPER  |  v9.4 RAW EDITION", 180, 21, 320, 22, juce::Justification::centredLeft, false);
+
+        // Section Headers
+        g.setColour(sfBlue);
+        g.setFont(Compat::makeFont(9.5f, true));
+        g.drawText("VIBRATO CHANNEL", 136, 58, 410, 14, juce::Justification::centred, false);
+        g.drawText("SPRING TANK",     560, 58, 112, 14, juce::Justification::centred, false);
+        g.drawText("OPTO TREMOLO",    682, 58, 250, 14, juce::Justification::centred, false);
+
+        // Ruby Jewel Pilot Lamp (Top Right)
+        const bool pwrOn = powerButton.getToggleState();
+        const float jx = 918.0f, jy = 32.0f, jr = 11.0f;
+        g.setColour(juce::Colour(0xff334155));
+        g.fillEllipse(jx - jr - 2.5f, jy - jr - 2.5f, (jr + 2.5f) * 2.0f, (jr + 2.5f) * 2.0f);
+        if (pwrOn)
+        {
+            g.setColour(juce::Colour(0xffef4444).withAlpha(0.45f));
+            g.fillEllipse(jx - jr - 6.0f, jy - jr - 6.0f, (jr + 6.0f) * 2.0f, (jr + 6.0f) * 2.0f);
+        }
+        juce::ColourGradient jewelGrad(pwrOn ? juce::Colour(0xfffef08a) : juce::Colour(0xff450a0a),
+                                       jx - 3.0f, jy - 3.0f,
+                                       pwrOn ? juce::Colour(0xffdc2626) : juce::Colour(0xff1c0505),
+                                       jx + jr, jy + jr, true);
+        g.setGradientFill(jewelGrad);
+        g.fillEllipse(jx - jr, jy - jr, jr * 2.0f, jr * 2.0f);
+
+        // 2. Bottom Dark Anodized Studio Utility Strip
+        juce::ColourGradient stripGrad(juce::Colour(0xff141820), 0.0f, 212.0f,
+                                       juce::Colour(0xff0b0e13), 0.0f, 310.0f, false);
+        g.setGradientFill(stripGrad);
+        g.fillRect(botStrip);
+
+        g.setColour(juce::Colour(0xff334155));
+        g.drawHorizontalLine(212, 0.0f, full.getWidth());
+
+        // Input Level 3-Color LED (Green: Clean | Yellow: Sweet Spot | Red: >-12 dBFS Hot Push)
+        const float ledCx = 122.0f;
+        const float ledCy = 252.0f;
+        const float peakDb = (displayedPeak > 1.0e-5f) ? (20.0f * std::log10(displayedPeak)) : -100.0f;
+
+        juce::Colour ledCol(0xff1e293b);
+        bool lit = false;
+        if (pwrOn && peakDb > -48.0f)
+        {
+            lit = true;
+            if (peakDb >= -12.0f)      ledCol = juce::Colour(0xffef4444); // Red: Hot Push
+            else if (peakDb >= -24.0f) ledCol = juce::Colour(0xfffacc15); // Yellow: Sweet Spot
+            else                       ledCol = juce::Colour(0xff22c55e); // Green: Clean
+        }
+
+        g.setColour(juce::Colour(0xff090b0f));
+        g.fillEllipse(ledCx - 8.0f, ledCy - 8.0f, 16.0f, 16.0f);
+        if (lit)
+        {
+            g.setColour(ledCol.withAlpha(0.35f));
+            g.fillEllipse(ledCx - 11.0f, ledCy - 11.0f, 22.0f, 22.0f);
+        }
+        g.setColour(ledCol);
+        g.fillEllipse(ledCx - 5.5f, ledCy - 5.5f, 11.0f, 11.0f);
+
+        g.setColour(juce::Colour(0xff94a3b8));
+        g.setFont(Compat::makeFont(9.0f, true));
+        g.drawText("IN LED", static_cast<int>(ledCx - 24), 270, 48, 14, juce::Justification::centred, false);
+
+        // Status info text in bottom center
+        const bool modOn = modButton.getToggleState();
+        const bool cabOn = cabSimButton.getToggleState();
+        juce::String modeStr = modOn ? "DIAZ MOD (100k / V1 PULLED / TIGHT B+)" : "STOCK '78 70W ULTRALINEAR";
+        modeStr += cabOn ? "  |  4x10 CTS CAB ON" : "  |  PURE DI (EXTERNAL IR READY)";
+        g.setColour(juce::Colour(0xff94a3b8));
+        g.setFont(Compat::makeFont(10.5f, false));
+        g.drawText(modeStr, 178, 250, 440, 20, juce::Justification::centred, false);
+    }
+
+    void resized() override
+    {
+        // Left switches on Silverface panel
+        brightButton.setBounds(24, 92, 92, 30);
+        modButton.setBounds(24, 134, 92, 30);
+
+        // Main 7 Vintage Amp Knobs on Silverface panel
+        auto placeMainKnob = [](juce::Slider& s, juce::Label& l, int cx)
+        {
+            s.setBounds(cx - 38, 84, 76, 76);
+            l.setBounds(cx - 44, 164, 88, 18);
+        };
+
+        placeMainKnob(volumeSlider,    volumeLabel,    186);
+        placeMainKnob(trebleSlider,    trebleLabel,    286);
+        placeMainKnob(middleSlider,    middleLabel,    386);
+        placeMainKnob(bassSlider,      bassLabel,      486);
+        placeMainKnob(reverbSlider,    reverbLabel,    616);
+        placeMainKnob(speedSlider,     speedLabel,     746);
+        placeMainKnob(intensitySlider, intensityLabel, 856);
+
+        // Bottom Studio Utility Strip
+        auto placeMiniKnob = [](juce::Slider& s, juce::Label& l, int cx)
+        {
+            s.setBounds(cx - 25, 224, 50, 50);
+            l.setBounds(cx - 36, 276, 72, 16);
+        };
+
+        placeMiniKnob(inTrimSlider, inTrimLabel, 56);
+        cabSimButton.setBounds(642, 244, 88, 30);
+        placeMiniKnob(roomSlider,   roomLabel,   778);
+        placeMiniKnob(outputSlider, outputLabel, 846);
+        powerButton.setBounds(884, 244, 62, 30);
+
+        // Visually dim Room when Cab Sim is bypassed & Tremolo when Diaz Mod is ON
+        const bool cabOn = cabSimButton.getToggleState();
+        roomSlider.setAlpha(cabOn ? 1.0f : 0.35f);
+        roomLabel.setAlpha(cabOn ? 1.0f : 0.35f);
+
+        const bool modOn = modButton.getToggleState();
+        speedSlider.setAlpha(modOn ? 0.40f : 1.0f);
+        intensitySlider.setAlpha(modOn ? 0.40f : 1.0f);
+    }
+
+private:
+    void timerCallback() override
+    {
+        const float nextPeak = processor.inputPeakAtomic.load(std::memory_order_relaxed);
+        const bool cabOn = cabSimButton.getToggleState();
+        const bool modOn = modButton.getToggleState();
+        const bool pwrOn = powerButton.getToggleState();
+
+        const bool stateChanged = (cabOn != lastCabUI || modOn != lastModUI || pwrOn != lastPwrUI);
+        if (stateChanged)
+        {
+            lastCabUI = cabOn;
+            lastModUI = modOn;
+            lastPwrUI = pwrOn;
+            roomSlider.setAlpha(cabOn ? 1.0f : 0.35f);
+            roomLabel.setAlpha(cabOn ? 1.0f : 0.35f);
+            speedSlider.setAlpha(modOn ? 0.40f : 1.0f);
+            intensitySlider.setAlpha(modOn ? 0.40f : 1.0f);
+            repaint();
+        }
+        else if (std::abs(nextPeak - displayedPeak) > 0.004f)
+        {
+            displayedPeak = nextPeak;
+            repaint(96, 234, 52, 54);
+        }
+    }
+
+    CrossfireAmpAudioProcessor& processor;
+    CrossfireLookAndFeel lnf;
+
+    juce::Slider inTrimSlider, volumeSlider, trebleSlider, middleSlider, bassSlider;
+    juce::Slider reverbSlider, speedSlider, intensitySlider, roomSlider, outputSlider;
+    juce::Label  inTrimLabel,  volumeLabel,  trebleLabel,  middleLabel,  bassLabel;
+    juce::Label  reverbLabel,  speedLabel,   intensityLabel, roomLabel,  outputLabel;
+
+    juce::ToggleButton brightButton, modButton, cabSimButton, powerButton;
+
+    using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
+    using ButtonAtt = juce::AudioProcessorValueTreeState::ButtonAttachment;
+
+    std::unique_ptr<SliderAtt> attInTrim, attVolume, attTreble, attMiddle, attBass;
+    std::unique_ptr<SliderAtt> attReverb, attSpeed, attIntensity, attRoom, attOutput;
+    std::unique_ptr<ButtonAtt> attBright, attMod, attCabSim, attPower;
+
+    float displayedPeak = 0.0f;
+    bool  lastCabUI     = true;
+    bool  lastModUI     = false;
+    bool  lastPwrUI     = true;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(CrossfireAmpAudioProcessorEditor)
+};
+
+juce::AudioProcessorEditor* CrossfireAmpAudioProcessor::createEditor()
+{
+    return new CrossfireAmpAudioProcessorEditor(*this);
+}
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new CrossfireAmpAudioProcessor();
+}
