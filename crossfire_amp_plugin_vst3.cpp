@@ -278,12 +278,14 @@ namespace VintageAmpDSP
                 return 1.0 - std::exp(-1.0 / std::max(1.0, (ms * 0.001) * baseFs));
             };
 
-            sfAtk1  = coeff(9.5);   sfRel1  = coeff(115.0);
-            modAtk1 = coeff(16.0);  modRel1 = coeff(210.0);
+            // Stock: 5AR4 진공관 정류기 (쫀득한 새그 & 느긋한 회복)
+            // Mod:   실리콘 다이오드 플러그인 교체 (단단하고 빠른 펀치)
+            sfAtk1  = coeff(14.0);  sfRel1  = coeff(165.0);
+            modAtk1 = coeff(11.0);  modRel1 = coeff(140.0);
 
-            b2Atk = coeff(12.0);  b2Rel = coeff(95.0);
-            b3Atk = coeff(22.0);  b3Rel = coeff(130.0);
-            b4Atk = coeff(38.0);  b4Rel = coeff(180.0);
+            b2Atk = coeff(14.0);  b2Rel = coeff(110.0);
+            b3Atk = coeff(24.0);  b3Rel = coeff(145.0);
+            b4Atk = coeff(40.0);  b4Rel = coeff(190.0);
 
             const double wRip = 2.0 * kPi * 120.0 / std::max(8000.0, baseFs);
             ripDCos = std::cos(wRip);
@@ -295,7 +297,7 @@ namespace VintageAmpDSP
         {
             sag1 = sag2 = sag3 = sag4 = 0.0;
             ripCos = 1.0; ripSin = 0.0; ripRenorm = 0u;
-            const double nom = crossfireMod ? 1.10 : 1.04;
+            const double nom = crossfireMod ? 1.05 : 0.95;
             b1 = b2 = b3 = nom;
             b4 = nom * (crossfireMod ? 1.07 : 1.00);
         }
@@ -311,15 +313,15 @@ namespace VintageAmpDSP
         inline void step(double powerCurrentDemand, bool crossfireMod) noexcept
         {
             const double load = std::isfinite(powerCurrentDemand) ? std::clamp(powerCurrentDemand, 0.0, 1.0) : 0.0;
-            const double nominalRail = crossfireMod ? 1.10 : 1.04;
+            const double nominalRail = crossfireMod ? 1.05 : 0.95;
 
-            const double target1 = (crossfireMod ? 0.032 : 0.088) * load;
+            const double target1 = (crossfireMod ? 0.045 : 0.165) * load;
             const double atk1 = crossfireMod ? modAtk1 : sfAtk1;
             const double rel1 = crossfireMod ? modRel1 : sfRel1;
             sag1 += ((target1 > sag1) ? atk1 : rel1) * (target1 - sag1);
 
-            const double target2 = (crossfireMod ? 0.65 : 0.72) * sag1
-                                 + (crossfireMod ? 0.025 : 0.045) * load;
+            const double target2 = (crossfireMod ? 0.65 : 0.78) * sag1
+                                 + (crossfireMod ? 0.025 : 0.055) * load;
             sag2 += ((target2 > sag2) ? b2Atk : b2Rel) * (target2 - sag2);
 
             const double target3 = 0.62 * sag2;
@@ -339,12 +341,12 @@ namespace VintageAmpDSP
                 ripCos *= invM; ripSin *= invM;
             }
             const double ripWave  = ripSin + 0.26 * (2.0 * ripSin * ripCos);
-            const double ripDepth = (crossfireMod ? 0.0040 : 0.0095) * load;
+            const double ripDepth = (crossfireMod ? 0.0050 : 0.0140) * load;
 
-            b1 = std::max(0.65, nominalRail * (1.0 - sag1) * (1.0 - ripDepth * ripWave));
-            b2 = std::max(0.65, nominalRail * (1.0 - sag2) * (1.0 - 0.72 * ripDepth * ripWave));
-            b3 = std::max(0.68, nominalRail * (1.0 - sag3));
-            b4 = std::max(0.72, nominalRail * v1PulledLift * (1.0 - sag4));
+            b1 = std::max(0.62, nominalRail * (1.0 - sag1) * (1.0 - ripDepth * ripWave));
+            b2 = std::max(0.62, nominalRail * (1.0 - sag2) * (1.0 - 0.72 * ripDepth * ripWave));
+            b3 = std::max(0.65, nominalRail * (1.0 - sag3));
+            b4 = std::max(0.70, nominalRail * v1PulledLift * (1.0 - sag4));
         }
 
         double b1 = 1.04;
@@ -1364,11 +1366,11 @@ namespace VintageAmpDSP
             const double kPiHp = std::tan(std::min(kPi * 22.0 / fs, 1.45));
             piGridHpG = kPiHp / (1.0 + kPiHp);
 
-            // 70W Schumacher 013691 Ultralinear OT (opened 18.5 kHz HF leak / 19.5 kHz NFB)
-            const double kOtSub  = std::tan(std::min(kPi * 26.0    / fs, 1.45));
-            const double kOtCore = std::tan(std::min(kPi * 105.0   / fs, 1.45));
-            const double kOtHf   = std::tan(std::min(kPi * 18500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * 19500.0 / fs, 1.45));
+            // 40W Schumacher 022848 OT (따뜻한 15.5 kHz HF 롤오프 & 풍성한 철심 포화)
+            const double kOtSub  = std::tan(std::min(kPi * 30.0    / fs, 1.45));
+            const double kOtCore = std::tan(std::min(kPi * 115.0   / fs, 1.45));
+            const double kOtHf   = std::tan(std::min(kPi * 15500.0 / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * 16500.0 / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             const double kUlScr  = std::tan(std::min(kPi * 16000.0 / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
@@ -1437,7 +1439,7 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 1.46 : 1.52;
+            const double piBase   = crossfireMod ? 1.44 : 1.48;
             const double mismatch = crossfireMod ? 0.0040 : 0.0175;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
@@ -1446,11 +1448,11 @@ namespace VintageAmpDSP
             rc.ltpBiasP       = (crossfireMod ? 0.016 : 0.022) * b3;
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
-            const double ulScale = crossfireMod ? 1.30 : 1.38;
-            rc.pwrSupplyScale = ulScale * (0.72 * b1 + 0.28 * b2);
+            const double ab763Scale = crossfireMod ? 1.24 : 1.18;
+            rc.pwrSupplyScale = ab763Scale * (0.72 * b1 + 0.28 * b2);
             rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
 
-            rc.otFluxScale    = (crossfireMod ? 0.46 : 0.38) / std::max(0.55, b1);
+            rc.otFluxScale    = (crossfireMod ? 0.48 : 0.52) / std::max(0.55, b1);
             rc.invOtFluxScale = 1.0 / rc.otFluxScale;
             return rc;
         }
@@ -1468,8 +1470,8 @@ namespace VintageAmpDSP
             piHpState = piLp + vPi;
             const double piCoupled = x - piLp;
 
-            // 2. Closed-Loop Global Negative Feedback (breathing damping)
-            const double nfbBeta = currentMod ? 0.22 : 0.29;
+            // 2. Closed-Loop Global Negative Feedback ('68 AB763 820R/100R 느슨한 댐핑)
+            const double nfbBeta = currentMod ? 0.18 : 0.24;
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
             const double piDiff = piCoupled - nfbBeta * nfbState;
@@ -1477,13 +1479,13 @@ namespace VintageAmpDSP
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. Tight Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull w/ 40% UL Screen Tap (v9.4.1)
-            const double ulLocalBeta   = currentMod ? 0.08 : 0.13;
-            const double openLoopDrive = currentMod ? 2.72 : 2.58;
-            const double tubeDrive     = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
-            const double sc            = tubeDrive * rc.invPwrSupply;
+            // 4. '68 AB763 Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull (No UL Screen Tap)
+            constexpr double ulLocalBeta = 0.0;
+            const double openLoopDrive   = currentMod ? 2.55 : 2.38;
+            const double tubeDrive       = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
+            const double sc              = tubeDrive * rc.invPwrSupply;
 
-            const double kneeT    = currentMod ? 0.10 : 0.16;
+            const double kneeT    = currentMod ? 0.10 : 0.14;
             const double kPosGain = currentMod ? 1.090 : 1.045;
             const double kNegGain = currentMod ? 0.920 : 0.960;
 
@@ -1567,7 +1569,7 @@ namespace VintageAmpDSP
             const double resGainDb = crossfireMod ? 1.05 : 1.15;
             const double indGainDb = crossfireMod ? 0.85 : 0.75;
 
-            modLevelMatch = crossfireMod ? 0.78 : 0.94;
+            modLevelMatch = crossfireMod ? 0.78 : 0.90;
 
             calcRlPeaking(0, 102.0,  2.7, resGainDb);
             calcRlPeaking(1, 2900.0, 1.2, indGainDb);
@@ -1682,7 +1684,7 @@ namespace VintageAmpDSP
             calcPeaking (2, 620.0,  1.40,  -1.90);
             calcPeaking (3, 1950.0, 1.55,  +2.35);
             calcPeaking (4, 3350.0, 1.80,  +1.65);
-            calcLowPass (5, 5400.0, 0.78);
+            calcLowPass (5, 5000.0, 0.76);
 
             calcHighPass (6, 50.0,    0.7071);
             calcPeaking  (7, 285.0,   1.25, -0.65);
@@ -1735,8 +1737,8 @@ namespace VintageAmpDSP
         inline double processCabSim(double x, bool crossfireMod) noexcept
         {
             if (!std::isfinite(x)) return 0.0;
-            const double thermDepth   = crossfireMod ? 0.055 : 0.080;
-            const double duffingDepth = crossfireMod ? 0.055 : 0.085;
+            const double thermDepth   = crossfireMod ? 0.065 : 0.095;
+            const double duffingDepth = crossfireMod ? 0.070 : 0.105;
 
             const double pwr = std::min(2.0, x * x);
             thermalEnv += ((pwr > thermalEnv) ? thermAtk : thermRel) * (pwr - thermalEnv);
@@ -3782,7 +3784,8 @@ private:
 
             g.setColour(juce::Colour(0xffdbe4ee));
             g.setFont(makePluginFont("Arial", 9.8f, juce::Font::bold));
-            g.drawText(juce::String::fromUTF8("'78 SUPADUPA REVERB   \xc2\xb7   70W ULTRALINEAR   \xc2\xb7   4x10\" CTS"),
+            // 상단 배지
+            g.drawText(juce::String::fromUTF8("'68 SUPADUPA REVERB   \xc2\xb7   40W AB763   \xc2\xb7   4x10\" CTS"),
                        badge.toNearestInt(), juce::Justification::centred);
         }
 
@@ -3827,7 +3830,8 @@ private:
         g.setColour(sfBlue);
         g.setFont(makePluginFont("Arial", 8.2f, juce::Font::bold));
         g.drawText("INPUT / MOD", 26, 145, 92, 11, juce::Justification::centred);
-        g.drawText(juce::String::fromUTF8("VIBRATO CHANNEL   \xc2\xb7   70W ULTRALINEAR"), 132, 145, 250, 11, juce::Justification::left);
+        // 페이스플레이트 하단 채널명
+        g.drawText(juce::String::fromUTF8("VIBRATO CHANNEL   \xc2\xb7   40W AB763"), 132, 145, 250, 11, juce::Justification::left);
 
         auto grille = juce::Rectangle<float>(24.0f, 170.0f, static_cast<float>(w - 48), static_cast<float>(h - 170));
 
