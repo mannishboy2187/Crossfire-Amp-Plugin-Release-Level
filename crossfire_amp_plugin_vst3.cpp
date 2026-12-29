@@ -1053,6 +1053,23 @@ namespace VintageAmpDSP
 
             calcDripBell(2420.0, 2.1, 2.5);
 
+            // --- 여기 추가 ---
+            auto calcDispCoeff = [this](double coeffAt48k) noexcept -> float
+            {
+                const double k48 = (1.0 - coeffAt48k) / (1.0 + coeffAt48k);
+                const double fc  = (48000.0 / kPi) * std::atan(k48);
+                const double k   = std::tan(std::min(kPi * fc / fs, 1.45));
+                return static_cast<float>(std::clamp((1.0 - k) / (1.0 + k), 0.05, 0.96));
+            };
+            dispCoeffA = calcDispCoeff(0.67);
+            dispCoeffB = calcDispCoeff(0.72);
+
+            const double srRatio = 48000.0 / fs;
+            dampPoleA    = static_cast<float>(std::pow(0.22, srRatio));
+            dampPoleB    = static_cast<float>(std::pow(0.25, srRatio));
+            dampPoleBody = static_cast<float>(std::pow(0.28, srRatio));
+            // -----------------
+
             const std::array<double, 4> delayMs { 34.4, 42.1, 29.3, 50.8 };
             for (size_t i = 0; i < 4; ++i)
             {
@@ -1141,7 +1158,7 @@ namespace VintageAmpDSP
             const float drive = static_cast<float>(driveRaw - drvDcLp);
 
             float springA = drive + dampLP[0] * 0.875f;
-            constexpr float coeffA = 0.67f;
+            const float coeffA = dispCoeffA;
             for (size_t s = 0; s < kDispStages; ++s)
             {
                 const float z = dispStateA[s];
@@ -1152,10 +1169,10 @@ namespace VintageAmpDSP
             const float outA = delayBuf[0][delayIdx[0]];
             delayBuf[0][delayIdx[0]] = springA;
             if (++delayIdx[0] >= delayBuf[0].size()) delayIdx[0] = 0;
-            dampLP[0] = outA * 0.78f + dampLP[0] * 0.22f;
+            dampLP[0] = outA * (1.0f - dampPoleA) + dampLP[0] * dampPoleA;
 
             float springB = drive * 0.94f + dampLP[1] * 0.888f;
-            constexpr float coeffB = 0.72f;
+            const float coeffB = dispCoeffB;
             for (size_t s = 0; s < kDispStages; ++s)
             {
                 const float z = dispStateB[s];
@@ -1166,15 +1183,16 @@ namespace VintageAmpDSP
             const float outB = delayBuf[1][delayIdx[1]];
             delayBuf[1][delayIdx[1]] = springB;
             if (++delayIdx[1] >= delayBuf[1].size()) delayIdx[1] = 0;
-            dampLP[1] = outB * 0.75f + dampLP[1] * 0.25f;
+            dampLP[1] = outB * (1.0f - dampPoleB) + dampLP[1] * dampPoleB;
 
             float bodySum = 0.0f;
+            const float bodyAlpha = 1.0f - dampPoleBody;
             for (size_t i = 2; i < 4; ++i)
             {
                 auto& buf = delayBuf[i];
                 size_t& idx = delayIdx[i];
                 const float delayed = buf[idx];
-                dampLP[i] = delayed * 0.72f + dampLP[i] * 0.28f;
+                dampLP[i] = delayed * bodyAlpha + dampLP[i] * dampPoleBody;
                 buf[idx] = (outA + outB) * 0.22f + dampLP[i] * 0.82f;
                 if (++idx >= buf.size()) idx = 0;
                 bodySum += delayed;
@@ -1230,6 +1248,8 @@ namespace VintageAmpDSP
         std::array<float, 4>  dampLP { 0.0f, 0.0f, 0.0f, 0.0f };
         std::array<float, kDispStages> dispStateA {};
         std::array<float, kDispStages> dispStateB {};
+        float dispCoeffA = 0.67f, dispCoeffB = 0.72f;
+        float dampPoleA = 0.22f, dampPoleB = 0.25f, dampPoleBody = 0.28f;
         AdAaSymSat driverSat;
         bool tankActive = false;
     };
