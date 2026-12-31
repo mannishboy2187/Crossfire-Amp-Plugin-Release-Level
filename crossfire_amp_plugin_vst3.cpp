@@ -249,12 +249,12 @@ namespace VintageAmpDSP
     // --------------------------------------------------------------------------
     struct AdaaAsymTriode
     {
-        static constexpr double kPosKnee  = 0.14;
+        static constexpr double kPosKnee  = 0.18;
         static constexpr double kPosLimit = 0.92;
         static constexpr double kPosSpan  = kPosLimit - kPosKnee;
         static constexpr double kInvPos   = 1.0 / kPosSpan;
 
-        static constexpr double kNegKnee  = 0.02;
+        static constexpr double kNegKnee  = 0.42;
         static constexpr double kNegLimit = 1.18;
         static constexpr double kNegSpan  = kNegLimit - kNegKnee;
         static constexpr double kInvNeg   = 1.0 / kNegSpan;
@@ -564,7 +564,6 @@ namespace VintageAmpDSP
     class TriodeStageZDF
     {
     public:
-        static constexpr double kTriodeKnee = 0.08;
 
         void prepare(double sampleRate)
         {
@@ -648,7 +647,7 @@ namespace VintageAmpDSP
             chargeCoeff    = std::clamp(baseChargeRate * (0.65 + 2.4 * gridBlockWeight), 1.0e-6, 0.25);
             dischargeCoeff = std::clamp(baseDischargeRate, 1.0e-7, 0.05);
 
-            const double newBiasRatio = -std::clamp(asymmetry * 1.35, 0.0, 0.44);
+            const double newBiasRatio = -std::clamp(asymmetry * 1.05, 0.0, 0.32);
             if (newBiasRatio != cachedBiasRatio)
             {
                 cachedBiasRatio = newBiasRatio;
@@ -743,7 +742,7 @@ namespace VintageAmpDSP
             const double vMil       = (plateOut - millerLpState) * dynMillerG;
             const double out        = vMil + millerLpState;
             millerLpState = out + vMil;
-            return out;
+            return -out;
         }
 
     private:
@@ -1535,6 +1534,9 @@ namespace VintageAmpDSP
             {
                 initialized = true;
                 currentMod  = crossfireMod;
+                const double piHpFc = crossfireMod ? 58.0 : 30.0;
+                const double kPiHp  = std::tan(std::min(kPi * piHpFc / fs, 1.45));
+                piGridHpG = kPiHp / (1.0 + kPiHp);
                 updateReactiveLoad(crossfireMod);
             }
         }
@@ -1589,8 +1591,8 @@ namespace VintageAmpDSP
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
             rc.invLtpP        = 1.0 / rc.ltpPHeadroom;
             rc.invLtpN        = 1.0 / rc.ltpNHeadroom;
-            rc.ltpBiasP       = (crossfireMod ? 0.016 : 0.024) * b3;
-            rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
+            rc.ltpBiasP       =  (crossfireMod ? 0.11 : 0.15) * b3;
+            rc.ltpBiasN       = -(crossfireMod ? 0.11 : 0.15) * b3;
 
             const double ab763Scale = crossfireMod ? 1.24 : 1.16;
             const double nomRail    = crossfireMod ? 1.05 : 0.95;
@@ -1626,8 +1628,10 @@ namespace VintageAmpDSP
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
             const double piDiff = piCoupled - nfbBeta * nfbState;
-            const double ltpP = rc.ltpPHeadroom * ltpSatP.process(( piDiff + rc.ltpBiasP) * rc.invLtpP, lut);
-            const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
+            const double ltpOffP = AdaaTanhLUT::evalTanh(rc.ltpBiasP * rc.invLtpP, lut);
+            const double ltpOffN = AdaaTanhLUT::evalTanh(rc.ltpBiasN * rc.invLtpN, lut);
+            const double ltpP = rc.ltpPHeadroom * (ltpSatP.process(( piDiff + rc.ltpBiasP) * rc.invLtpP, lut) - ltpOffP);
+            const double ltpN = rc.ltpNHeadroom * (ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut) - ltpOffN);
             const double piOut = 0.5 * (ltpP - ltpN);
 
             // 4. '68 AB763 Fixed-Bias Class-AB1/AB2 Dual 6L6GC Push-Pull (40W)
