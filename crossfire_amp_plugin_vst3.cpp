@@ -718,6 +718,8 @@ namespace VintageAmpDSP
             svfIc2  = flushDenormal(svfIc2);
         }
 
+        double getOutputImpedance() const noexcept { return equivOutZ; }
+
         void updateCoefficients(double treble, double middle, double bass,
                                 bool crossfireMod, bool snap = false) noexcept
         {
@@ -755,7 +757,7 @@ namespace VintageAmpDSP
 
             constexpr double C1 = 250e-12;
             constexpr double C2 = 0.1e-6;
-            constexpr double C3 = 0.022e-6;
+            constexpr double C3 = 0.022e-6; // '68 AB763 Super Reverb 실기 미드 캡
 
             const double Rbm = Rb + Rm;
             const double Rt  = R2;
@@ -766,21 +768,48 @@ namespace VintageAmpDSP
                                   + C2 * C3 * (Rb * Rm));
             const double b3 = RL * C1 * C2 * C3 * Rb * (R1 * (Rm + Rt2) + Rm * Rt);
 
-            const double a0 = RL + Rbm + Rt2;
-            const double K1 = RL * (Rbm + Rs + Rt) + (Rbm + Rt2) * (Rs + Rt1);
-            const double K2 = R1 * a0 + RL * (Rbm + Rs) + (Rbm + Rt2) * Rs + Rt2 * Rbm;
-            const double K3 = R1 * a0 + (Rm + Rs) * (RL + Rb + Rt2) + Rm * Rs;
-            const double a1 = C1 * K1 + C2 * K2 + C3 * K3;
+            auto calcDenom = [&](double rl) noexcept -> std::array<double, 4>
+            {
+                const double d0 = rl + Rbm + Rt2;
+                const double k1 = rl * (Rbm + Rs + Rt) + (Rbm + Rt2) * (Rs + Rt1);
+                const double k2 = R1 * d0 + rl * (Rbm + Rs) + (Rbm + Rt2) * Rs + Rt2 * Rbm;
+                const double k3 = R1 * d0 + (Rm + Rs) * (rl + Rb + Rt2) + Rm * Rs;
+                const double d1 = C1 * k1 + C2 * k2 + C3 * k3;
 
-            const double a2_12 = R1 * K1 + Rt * (RL * (Rbm + Rs) + Rbm * Rs) + Rt1 * Rt2 * (Rbm + Rs);
-            const double a2_13 = R1 * K1 + (Rm + Rs) * (RL * Rt + Rb * (RL + Rt1) + Rt1 * Rt2)
-                               + Rb * Rm * Rs + Rm * Rs * Rt;
-            const double a2_23 = Rb * (R1 * (RL + Rm + Rt2) + (Rm + Rs) * (RL + Rt2) + Rm * Rs);
-            const double a2    = C1 * C2 * a2_12 + C1 * C3 * a2_13 + C2 * C3 * a2_23;
+                const double d2_12 = R1 * k1 + Rt * (rl * (Rbm + Rs) + Rbm * Rs) + Rt1 * Rt2 * (Rbm + Rs);
+                const double d2_13 = R1 * k1 + (Rm + Rs) * (rl * Rt + Rb * (rl + Rt1) + Rt1 * Rt2)
+                                   + Rb * Rm * Rs + Rm * Rs * Rt;
+                const double d2_23 = Rb * (R1 * (rl + Rm + Rt2) + (Rm + Rs) * (rl + Rt2) + Rm * Rs);
+                const double d2    = C1 * C2 * d2_12 + C1 * C3 * d2_13 + C2 * C3 * d2_23;
 
-            const double a3 = C1 * C2 * C3 * Rb * (R1 * (RL * (Rm + Rs + Rt) + (Rm + Rt2) * (Rs + Rt1))
-                                                 + Rt * (RL * (Rm + Rs) + Rm * Rs)
-                                                 + Rt1 * Rt2 * (Rm + Rs));
+                const double d3 = C1 * C2 * C3 * Rb * (R1 * (rl * (Rm + Rs + Rt) + (Rm + Rt2) * (Rs + Rt1))
+                                                     + Rt * (rl * (Rm + Rs) + Rm * Rs)
+                                                     + Rt1 * Rt2 * (Rm + Rs));
+                return { d0, d1, d2, d3 };
+            };
+
+            const auto a = calcDenom(RL);
+            const double a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3];
+
+            // 3.5 kHz 기준 테브난 등가 출력 임피던스 |Zout(jw)| (120pF Bright 연동용)
+            {
+                const auto q = calcDenom(0.0);
+                constexpr double invRL = 1.0 / RL;
+                const double p0 = (a0 - q[0]) * invRL;
+                const double p1 = (a1 - q[1]) * invRL;
+                const double p2 = (a2 - q[2]) * invRL;
+                const double p3 = (a3 - q[3]) * invRL;
+
+                constexpr double wRef  = 2.0 * kPi * 3500.0;
+                constexpr double wRef2 = wRef * wRef;
+                const double qRe = q[0] - q[2] * wRef2;
+                const double qIm = wRef * (q[1] - q[3] * wRef2);
+                const double pRe = p0 - p2 * wRef2;
+                const double pIm = wRef * (p1 - p3 * wRef2);
+
+                const double zMag = std::sqrt((qRe * qRe + qIm * qIm) / std::max(1.0e-30, pRe * pRe + pIm * pIm));
+                equivOutZ = std::clamp(zMag, 5000.0, 220000.0);
+            }
 
             const double invA3 = 1.0 / std::max(a3, 1e-30);
             const double c2 = a2 * invA3;
@@ -894,6 +923,7 @@ namespace VintageAmpDSP
 
         double hpState = 0.0;
         double svfIc1 = 0.0, svfIc2 = 0.0;
+        double equivOutZ = 82000.0;
     };
 
     // --------------------------------------------------------------------------
@@ -909,23 +939,26 @@ namespace VintageAmpDSP
             smoothAlpha = timeConstantToAlpha(0.008, fs);
             dirty = true;
             reset();
-            setTarget(0.55, false, false, true);
+            setTarget(0.55, false, false, 82000.0, true);
         }
 
         void reset() noexcept { lpState = 0.0; }
         void sanitize() noexcept { lpState = flushDenormal(lpState); }
 
         void setTarget(double volumeNorm, bool brightOn,
-                       bool crossfireMod, bool snap = false) noexcept
+                       bool crossfireMod, double sourceZ = 82000.0,
+                       bool snap = false) noexcept
         {
             if (dirty || snap
                 || volumeNorm != lastVol || brightOn != lastBright
-                || crossfireMod != lastMod)
+                || crossfireMod != lastMod
+                || std::abs(sourceZ - lastSourceZ) > 1.0)
             {
-                dirty      = false;
-                lastVol    = volumeNorm;
-                lastBright = brightOn;
-                lastMod    = crossfireMod;
+                dirty       = false;
+                lastVol     = volumeNorm;
+                lastBright  = brightOn;
+                lastMod     = crossfireMod;
+                lastSourceZ = sourceZ;
 
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
                 // 빈티지 CTS 1M Audio(Log) 포트 커브 (~15~18% @ 정오)
@@ -933,9 +966,8 @@ namespace VintageAmpDSP
                 const double alpha = std::pow(vClamped, taperExp);
 
                 constexpr double Rp = 1000000.0;
-                constexpr double Rs = 82000.0;  // AB763 FMV 톤스택 등가 출력 임피던스
+                const double     Rs = std::clamp(sourceZ, 5000.0, 220000.0);
                 constexpr double Cb = 120e-12;
-
                 const double Rtop = Rp * (1.0 - alpha);
                 const double Rbot = Rp * alpha;
 
@@ -988,6 +1020,7 @@ namespace VintageAmpDSP
         double smoothAlpha = 0.0006;
         bool dirty = true;
         double lastVol = -1.0;
+        double lastSourceZ = -1.0;
         bool lastBright = false, lastMod = false;
 
         double dcGain = 0.35, brightGain = 0.0, lpG = 0.5;
@@ -2717,7 +2750,7 @@ private:
 
             for (size_t ch = 0; ch < nCh; ++ch)
             {
-                if (crossfireMod)
+                 if (crossfireMod)
                 {
                     // '68 AB763 Super Reverb — Cesar Diaz Mod
                     v2aPreamp[ch].setCathodeShelf(2.36, 0.62, 1.00);
@@ -2744,6 +2777,7 @@ private:
                     v2aPreamp[ch].setHeadroom(2.20, 1.15, false);
                     v2aPreamp[ch].setParameters(1.22, 0.14, 0.12);
 
+                    // V1B/V2B 공유 820R // 25uF 캐소드 (7.76 Hz)
                     v2bRecovery[ch].setCathodeShelf(7.76, 0.66, 1.00);
                     v2bRecovery[ch].setMillerCutoff(23000.0);
                     v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
@@ -2756,7 +2790,8 @@ private:
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
-                volumeBright[ch].setTarget(volNorm, brightOn, crossfireMod);
+                volumeBright[ch].setTarget(volNorm, brightOn, crossfireMod,
+                                           toneStack[ch].getOutputImpedance());
                 tremolo[ch].setSpeed(tremSpeedHz);
                 powerAmp[ch].setConfiguration(crossfireMod);
 
