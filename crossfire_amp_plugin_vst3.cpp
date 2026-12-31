@@ -315,13 +315,13 @@ namespace VintageAmpDSP
             const double load = std::isfinite(powerCurrentDemand) ? std::clamp(powerCurrentDemand, 0.0, 1.0) : 0.0;
             const double nominalRail = crossfireMod ? 1.05 : 0.95;
 
-            const double target1 = (crossfireMod ? 0.045 : 0.165) * load;
+            const double target1 = (crossfireMod ? 0.038 : 0.115) * load;
             const double atk1 = crossfireMod ? modAtk1 : sfAtk1;
             const double rel1 = crossfireMod ? modRel1 : sfRel1;
             sag1 += ((target1 > sag1) ? atk1 : rel1) * (target1 - sag1);
 
             const double target2 = (crossfireMod ? 0.65 : 0.78) * sag1
-                                 + (crossfireMod ? 0.025 : 0.055) * load;
+                                 + (crossfireMod ? 0.025 : 0.042) * load;
             sag2 += ((target2 > sag2) ? b2Atk : b2Rel) * (target2 - sag2);
 
             const double target3 = 0.62 * sag2;
@@ -375,9 +375,9 @@ namespace VintageAmpDSP
         void prepare(double sampleRate)
         {
             fs = std::max(8000.0, sampleRate);
-            constexpr double cMiller = 82e-12;
+            constexpr double cMiller = 115e-12;
             const double w34k  = 1.0 / (34000.0  * cMiller);
-            const double w100k = 1.0 / (100000.0 * cMiller);
+            const double w100k = 1.0 / (50000.0 * cMiller);
             const double k34   = std::tan(std::min(w34k  / (2.0 * fs), 1.45));
             const double k100  = std::tan(std::min(w100k / (2.0 * fs), 1.45));
             g34k  = k34  / (1.0 + k34);
@@ -928,11 +928,12 @@ namespace VintageAmpDSP
                 lastMod    = crossfireMod;
 
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
-                const double taperExp = crossfireMod ? 1.80 : 1.84;
+                // 빈티지 CTS 1M Audio(Log) 포트 커브 (~15~18% @ 정오)
+                const double taperExp = crossfireMod ? 2.25 : 2.35;
                 const double alpha = std::pow(vClamped, taperExp);
 
                 constexpr double Rp = 1000000.0;
-                constexpr double Rs = 50000.0;
+                constexpr double Rs = 82000.0;  // AB763 FMV 톤스택 등가 출력 임피던스
                 constexpr double Cb = 120e-12;
 
                 const double Rtop = Rp * (1.0 - alpha);
@@ -1094,6 +1095,7 @@ namespace VintageAmpDSP
             preHpState = preLpState = drvDcHpState = outLpState = outDcHpState = 0.0;
             dripZ1 = dripZ2 = 0.0;
             driverSat.reset();
+            v4aRecoverySat.reset();
             tankActive = false;
         }
 
@@ -1215,7 +1217,12 @@ namespace VintageAmpDSP
             const double vOutDc  = (lpOut - outDcHpState) * outDcHpG;
             const double outDcLp = vOutDc + outDcHpState;
             outDcHpState = outDcLp + vOutDc;
-            const double wetOut = lpOut - outDcLp;
+            const double recIn = lpOut - outDcLp;
+
+            // V4A (12AX7) 리버브 복구 3극관 비대칭 포화 (리버브 5+ 구간 특유의 진공관 블룸)
+            const double v4aU   = recIn * 1.35 * invB3Rail;
+            const double v4aSh  = v4aU + 0.055 * v4aU * AdaaTanhLUT::evalTanh(v4aU, lut);
+            const double wetOut = b3Rail * v4aRecoverySat.process(v4aSh, lut) * (1.0 / 1.35);
 
             return wetOut * mixCurrent * 1.45;
         }
@@ -1252,7 +1259,7 @@ namespace VintageAmpDSP
         std::array<float, kDispStages> dispStateB {};
         float dispCoeffA = 0.67f, dispCoeffB = 0.72f;
         float dampPoleA = 0.22f, dampPoleB = 0.25f, dampPoleBody = 0.28f;
-        AdAaSymSat driverSat;
+        AdAaSymSat driverSat, v4aRecoverySat;
         bool tankActive = false;
     };
 
@@ -1366,19 +1373,17 @@ namespace VintageAmpDSP
             const double kPiHp = std::tan(std::min(kPi * 22.0 / fs, 1.45));
             piGridHpG = kPiHp / (1.0 + kPiHp);
 
-            // 40W Schumacher 022848 OT (따뜻한 15.5 kHz HF 롤오프 & 풍성한 철심 포화)
-            const double kOtSub  = std::tan(std::min(kPi * 30.0    / fs, 1.45));
-            const double kOtCore = std::tan(std::min(kPi * 115.0   / fs, 1.45));
-            const double kOtHf   = std::tan(std::min(kPi * 15500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * 16500.0 / fs, 1.45));
+            // '68 40W Schumacher 022848 OT (38 Hz 1차 롤오프, 125 Hz 철심 플럭스, 14.5 kHz HF 누설)
+            const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
+            const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
+            const double kOtHf   = std::tan(std::min(kPi * 14500.0 / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * 15500.0 / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
-            const double kUlScr  = std::tan(std::min(kPi * 16000.0 / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
             otCoreG  = kOtCore / (1.0 + kOtCore);
             otHfG    = kOtHf   / (1.0 + kOtHf);
             nfbLpG   = kNfb    / (1.0 + kNfb);
             outDcG   = kDcOut  / (1.0 + kDcOut);
-            ulScrLpG = kUlScr  / (1.0 + kUlScr);
 
             jaRateScale = std::clamp(fs / 192000.0, 0.20, 2.0);
             jaLeakCoeff = std::exp(-1.0 / (0.065 * fs));
@@ -1401,7 +1406,6 @@ namespace VintageAmpDSP
         void reset() noexcept
         {
             nfbState    = 0.0;
-            ulScreenFb  = 0.0;
             piHpState   = 0.0;
             otSubState  = 0.0;
             otCoreState = 0.0;
@@ -1421,7 +1425,6 @@ namespace VintageAmpDSP
         void sanitize() noexcept
         {
             nfbState    = flushDenormal(nfbState);
-            ulScreenFb  = flushDenormal(ulScreenFb);
             piHpState   = flushDenormal(piHpState);
             otSubState  = flushDenormal(otSubState);
             otCoreState = flushDenormal(otCoreState);
@@ -1439,20 +1442,22 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 1.44 : 1.48;
-            const double mismatch = crossfireMod ? 0.0040 : 0.0175;
+            const double piBase   = crossfireMod ? 1.42 : 1.46;
+            // AB763 12AT7 LTP (82k / 100k 플레이트 저항에 의한 자연스러운 비대칭)
+            const double mismatch = crossfireMod ? 0.015 : 0.035;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
             rc.invLtpP        = 1.0 / rc.ltpPHeadroom;
             rc.invLtpN        = 1.0 / rc.ltpNHeadroom;
-            rc.ltpBiasP       = (crossfireMod ? 0.016 : 0.022) * b3;
+            rc.ltpBiasP       = (crossfireMod ? 0.016 : 0.024) * b3;
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
-            const double ab763Scale = crossfireMod ? 1.24 : 1.18;
+            const double ab763Scale = crossfireMod ? 1.24 : 1.16;
             rc.pwrSupplyScale = ab763Scale * (0.72 * b1 + 0.28 * b2);
             rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
 
-            rc.otFluxScale    = (crossfireMod ? 0.48 : 0.52) / std::max(0.55, b1);
+            // 40W 022848 OT 철심 포화 민감도
+            rc.otFluxScale    = (crossfireMod ? 0.52 : 0.58) / std::max(0.55, b1);
             rc.invOtFluxScale = 1.0 / rc.otFluxScale;
             return rc;
         }
@@ -1470,8 +1475,8 @@ namespace VintageAmpDSP
             piHpState = piLp + vPi;
             const double piCoupled = x - piLp;
 
-            // 2. Closed-Loop Global Negative Feedback ('68 AB763 820R/100R 느슨한 댐핑)
-            const double nfbBeta = currentMod ? 0.18 : 0.24;
+            // 2. Closed-Loop Global Negative Feedback ('68 AB763 2-ohm tap, 820R/100R 느슨한 댐핑)
+            const double nfbBeta = currentMod ? 0.15 : 0.19;
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
             const double piDiff = piCoupled - nfbBeta * nfbState;
@@ -1479,18 +1484,16 @@ namespace VintageAmpDSP
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. '68 AB763 Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull (No UL Screen Tap)
-            constexpr double ulLocalBeta = 0.0;
-            const double openLoopDrive   = currentMod ? 2.55 : 2.38;
-            const double tubeDrive       = (piOut - ulLocalBeta * ulScreenFb) * openLoopDrive;
-            const double sc              = tubeDrive * rc.invPwrSupply;
+            // 4. '68 AB763 Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull (40W)
+            const double openLoopDrive = currentMod ? 2.58 : 2.40;
+            const double sc            = (piOut * openLoopDrive) * rc.invPwrSupply;
 
             const double kneeT    = currentMod ? 0.10 : 0.14;
-            const double kPosGain = currentMod ? 1.090 : 1.045;
-            const double kNegGain = currentMod ? 0.920 : 0.960;
+            const double kPosGain = currentMod ? 1.085 : 1.045;
+            const double kNegGain = currentMod ? 0.925 : 0.960;
 
-            constexpr double kAbOverlapSq = 0.032;
-            constexpr double kIdleHalf    = 0.0894427191; // 0.5 * sqrt(0.032)
+            constexpr double kAbOverlapSq = 0.038;
+            constexpr double kIdleHalf    = 0.0974679434; // 0.5 * sqrt(0.038)
             const double kBiasDc = AdaaLinearKnee::eval(kIdleHalf * kPosGain, kneeT, lut)
                                  - AdaaLinearKnee::eval(kIdleHalf * kNegGain, kneeT, lut);
             const double rad  = std::sqrt(sc * sc + kAbOverlapSq);
@@ -1500,11 +1503,6 @@ namespace VintageAmpDSP
             const double posBranch   = tube6L6Pos.process(sPos * kPosGain, kneeT, lut);
             const double negBranch   = tube6L6Neg.process(sNeg * kNegGain, kneeT, lut);
             const double powerOutRaw = (posBranch - negBranch - kBiasDc) * rc.pwrSupplyScale;
-
-            // TPT-damped 40% Ultralinear screen-tap feedback state
-            const double vUl = (powerOutRaw * 0.40 - ulScreenFb) * ulScrLpG;
-            const double ulNext = vUl + ulScreenFb;
-            ulScreenFb = ulNext + vUl;
 
             // Accumulate 6L6GC power current demand for 1x Multi-Stage B+1..B+4 Ladder
             currentAcc += std::abs(powerOutRaw);
@@ -1571,8 +1569,8 @@ namespace VintageAmpDSP
 
             modLevelMatch = crossfireMod ? 0.78 : 0.90;
 
-            calcRlPeaking(0, 102.0,  2.7, resGainDb);
-            calcRlPeaking(1, 2900.0, 1.2, indGainDb);
+            calcRlPeaking(0, 92.0,   2.2,  resGainDb);
+            calcRlPeaking(1, 2600.0, 1.15, indGainDb);
         }
 
         void calcRlPeaking(int idx, double fc, double Q, double gainDB) noexcept
@@ -1618,7 +1616,6 @@ namespace VintageAmpDSP
         double otHfG    = 0.18,    otHfState = 0.0;
         double nfbLpG   = 0.21,    nfbState = 0.0;
         double outDcG   = 0.00013, outDcState = 0.0;
-        double ulScrLpG = 0.21,    ulScreenFb = 0.0;
         double otPrevH  = 0.0,     otMirr = 0.0;
 
         AdAaSymSat     ltpSatP;
@@ -1679,12 +1676,12 @@ namespace VintageAmpDSP
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
-            calcHighPass(0, 76.0,   0.86);
-            calcPeaking (1, 112.0,  1.85,  +2.40);
-            calcPeaking (2, 620.0,  1.40,  -1.90);
-            calcPeaking (3, 1950.0, 1.55,  +2.35);
-            calcPeaking (4, 3350.0, 1.80,  +1.65);
-            calcLowPass (5, 5000.0, 0.76);
+            calcHighPass(0, 82.0,   0.82);
+            calcPeaking (1, 108.0,  1.65,  +2.20);
+            calcPeaking (2, 460.0,  1.25,  -2.35);
+            calcPeaking (3, 2050.0, 1.50,  +2.60);
+            calcPeaking (4, 3850.0, 1.90,  +1.55);
+            calcLowPass (5, 4750.0, 0.72);
 
             calcHighPass (6, 50.0,    0.7071);
             calcPeaking  (7, 285.0,   1.25, -0.65);
@@ -2722,37 +2719,38 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '78 SupaDupa Authentic Cesar Diaz Mod (v9.4.1 Tightened Headroom + Raw Grit)
-                    v2aPreamp[ch].setCathodeShelf(2.36, 0.92, 1.00);
+                    // '68 AB763 Super Reverb — Cesar Diaz Mod
+                    v2aPreamp[ch].setCathodeShelf(2.36, 0.62, 1.00);
                     v2aPreamp[ch].setMillerCutoff(22000.0);
                     v2aPreamp[ch].setHeadroom(2.05, 1.06, false);
                     v2aPreamp[ch].setParameters(1.26, 0.17, 0.14);
 
-                    v2bRecovery[ch].setCathodeShelf(86.7, 0.68, 1.14);
+                    // 2.7k // 0.68uF (86.7 Hz) 실기 캐소드 바이패스 로우컷/미드 포커스 (~5.5 dB)
+                    v2bRecovery[ch].setCathodeShelf(86.7, 0.58, 1.18);
                     v2bRecovery[ch].setMillerCutoff(21000.0);
                     v2bRecovery[ch].setHeadroom(1.38, 0.70, true);
-                    v2bRecovery[ch].setParameters(2.48, 0.28, 0.15);
+                    v2bRecovery[ch].setParameters(3.25, 0.28, 0.15);
 
-                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
+                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(20000.0);
                     v4bReverbRecovery[ch].setHeadroom(1.52, 0.82, true);
                     v4bReverbRecovery[ch].setParameters(1.78, 0.24, 0.12);
                 }
                 else
                 {
-                    // '78 Silverface 70W Ultralinear Stock (v9.4.1 Tightened Headroom + Raw Grit)
-                    v2aPreamp[ch].setCathodeShelf(4.24, 0.92, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(25000.0);
-                    v2aPreamp[ch].setHeadroom(2.25, 1.18, false);
+                    // '68 AB763 40W Super Reverb — Stock
+                    v2aPreamp[ch].setCathodeShelf(4.24, 0.62, 1.00);
+                    v2aPreamp[ch].setMillerCutoff(24000.0);
+                    v2aPreamp[ch].setHeadroom(2.20, 1.15, false);
                     v2aPreamp[ch].setParameters(1.22, 0.14, 0.12);
 
-                    v2bRecovery[ch].setCathodeShelf(4.24, 0.88, 1.00);
-                    v2bRecovery[ch].setMillerCutoff(23500.0);
+                    v2bRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
+                    v2bRecovery[ch].setMillerCutoff(23000.0);
                     v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
-                    v2bRecovery[ch].setParameters(2.38, 0.25, 0.13);
+                    v2bRecovery[ch].setParameters(3.12, 0.25, 0.13);
 
-                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.90, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(22500.0);
+                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
+                    v4bReverbRecovery[ch].setMillerCutoff(22000.0);
                     v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
                     v4bReverbRecovery[ch].setParameters(1.74, 0.22, 0.11);
                 }
@@ -2803,28 +2801,61 @@ private:
                 }
                 else
                 {
-                    const double b4Snap = bPlusLadder[ch].b4;
-                    const double invB4Snap = 1.0 / b4Snap;
-                    const double b3Snap = bPlusLadder[ch].b3;
-                    const double invB3Snap = 1.0 / b3Snap;
+                    // 샘플 단위 B+ 새그 동기화 (osFactor <= 4)
+                    double dryOS[4] = { 0.0, 0.0, 0.0, 0.0 };
 
                     for (size_t baseIdx = 0; baseIdx < nBase; ++baseIdx)
                     {
+                        const double b1 = bPlusLadder[ch].b1;
+                        const double b2 = bPlusLadder[ch].b2;
+                        const double b3 = bPlusLadder[ch].b3;
+                        const double b4 = bPlusLadder[ch].b4;
+                        const double invB3 = 1.0 / b3;
+                        const double invB4 = 1.0 / b4;
+                        const auto railCache = VintageAmpDSP::PowerAmpStage::makeRailCache(b1, b2, b3, crossfireMod);
+
                         double tapSum = 0.0;
                         float* subPtr = samples + baseIdx * osFactor;
+
                         for (size_t k = 0; k < osFactor; ++k)
                         {
                             double x = static_cast<double>(subPtr[k]);
                             x = inputStopper[ch].processSample(x, crossfireMod);
-                            x = v2aPreamp[ch].processSample(x, b4Snap, invB4Snap, lut);
+                            x = v2aPreamp[ch].processSample(x, b4, invB4, lut);
                             x = toneStack[ch].processSample(x);
                             x = volumeBright[ch].processSample(x);
-                            x = v2bRecovery[ch].processSample(x, b4Snap, invB4Snap, lut);
+                            x = v2bRecovery[ch].processSample(x, b4, invB4, lut);
                             tapSum += x;
-                            subPtr[k] = static_cast<float>(dryShimmer[ch].processSample(x));
+                            if (k < 4u)
+                                dryOS[k] = dryShimmer[ch].processSample(x);
                         }
-                        revSendBuf1x[ch][baseIdx] = tapSum * invOsFactor;
+
+                        const double w0 = prevRevWet1x[ch];
+                        const double w1 = springReverb1x[ch].processWetOnly(
+                            tapSum * invOsFactor, crossfireMod, b3, invB3, lut);
+                        prevRevWet1x[ch] = w1;
+
+                        double currentAcc = 0.0;
+                        for (size_t k = 0; k < osFactor; ++k)
+                        {
+                            const double tremInt = tremIntSmooth[ch].getNextValue();
+                            const double frac    = static_cast<double>(k + 1u) * invOsFactor;
+                            const double wet     = w0 + frac * (w1 - w0);
+                            const double dryVal  = (k < 4u) ? dryOS[k] : 0.0;
+
+                            double x = dryVal + wet;
+                            x = v4bReverbRecovery[ch].processSample(x * v1MixBoost, b4, invB4, lut);
+                            x = tremolo[ch].processSample(x, tremInt, crossfireMod);
+                            x = powerAmp[ch].processSample(x, cabSimOn, railCache, lut, currentAcc);
+                            subPtr[k] = static_cast<float>(x);
+                        }
+
+                        const double currentDemand = std::min(1.0, 0.55 * (currentAcc * invOsFactor));
+                        bPlusLadder[ch].step(currentDemand, crossfireMod);
                     }
+                }
+            }
+
 
                     for (size_t baseIdx = 0; baseIdx < nBase; ++baseIdx)
                     {
