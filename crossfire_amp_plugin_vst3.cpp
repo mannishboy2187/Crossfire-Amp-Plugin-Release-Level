@@ -755,7 +755,7 @@ namespace VintageAmpDSP
 
             constexpr double C1 = 250e-12;
             constexpr double C2 = 0.1e-6;
-            constexpr double C3 = 0.047e-6;
+            constexpr double C3 = 0.022e-6;
 
             const double Rbm = Rb + Rm;
             const double Rt  = R2;
@@ -1017,7 +1017,7 @@ namespace VintageAmpDSP
             const double vDry = (dryIn - dryLpState) * dryShelfG;
             const double dLp  = vDry + dryLpState;
             dryLpState = dLp + vDry;
-            return dryIn + (dryIn - dLp) * 0.24;
+            return dryIn + (dryIn - dLp) * 0.42;
         }
 
     private:
@@ -1370,7 +1370,7 @@ namespace VintageAmpDSP
         {
             fs = std::max(16000.0, sampleRate);
 
-            const double kPiHp = std::tan(std::min(kPi * 22.0 / fs, 1.45));
+            const double kPiHp = std::tan(std::min(kPi * 58.0 / fs, 1.45));
             piGridHpG = kPiHp / (1.0 + kPiHp);
 
             // '68 40W Schumacher 022848 OT (38 Hz 1차 롤오프, 125 Hz 철심 플럭스, 14.5 kHz HF 누설)
@@ -2732,7 +2732,7 @@ private:
                     v2bRecovery[ch].setParameters(3.25, 0.28, 0.15);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(20000.0);
+                    v4bReverbRecovery[ch].setMillerCutoff(17500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.52, 0.82, true);
                     v4bReverbRecovery[ch].setParameters(1.78, 0.24, 0.12);
                 }
@@ -2744,13 +2744,13 @@ private:
                     v2aPreamp[ch].setHeadroom(2.20, 1.15, false);
                     v2aPreamp[ch].setParameters(1.22, 0.14, 0.12);
 
-                    v2bRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
+                    v2bRecovery[ch].setCathodeShelf(7.76, 0.66, 1.00);
                     v2bRecovery[ch].setMillerCutoff(23000.0);
                     v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
                     v2bRecovery[ch].setParameters(3.12, 0.25, 0.13);
 
                     v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(22000.0);
+                    v4bReverbRecovery[ch].setMillerCutoff(18500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
                     v4bReverbRecovery[ch].setParameters(1.74, 0.22, 0.11);
                 }
