@@ -1639,7 +1639,7 @@ namespace VintageAmpDSP
             const double openLoopDrive = (currentMod ? 2.58 : 2.40) * rc.screenDrive;
             const double sc            = (piOut * openLoopDrive) * rc.invPwrPlate;
 
-            const double kneeT    = currentMod ? 0.10 : 0.14;
+            const double kneeT    = currentMod ? 0.12 : 0.14;
             const double kPosGain = currentMod ? 1.085 : 1.045;
             const double kNegGain = currentMod ? 0.925 : 0.960;
 
