@@ -242,6 +242,114 @@ namespace VintageAmpDSP
         }
     };
 
+    // --------------------------------------------------------------------------
+    // Asymmetric 12AX7 Plate Saturation / Soft-Cutoff Clipper (Exact C2 ADAA-1)
+    //   + branch: firmer plate saturation (knee 0.14, limit 0.92)
+    //   - branch: gentle Child-Langmuir soft cutoff (knee 0.02, limit 1.18)
+    // --------------------------------------------------------------------------
+    struct AdaaAsymTriode
+    {
+        static constexpr double kPosKnee  = 0.14;
+        static constexpr double kPosLimit = 0.92;
+        static constexpr double kPosSpan  = kPosLimit - kPosKnee;
+        static constexpr double kInvPos   = 1.0 / kPosSpan;
+
+        static constexpr double kNegKnee  = 0.02;
+        static constexpr double kNegLimit = 1.18;
+        static constexpr double kNegSpan  = kNegLimit - kNegKnee;
+        static constexpr double kInvNeg   = 1.0 / kNegSpan;
+
+        double xPrev  = 0.0;
+        double f1Prev = 0.0;
+        bool   primed = false;
+
+        void reset() noexcept
+        {
+            xPrev  = 0.0;
+            f1Prev = 0.0;
+            primed = false;
+        }
+
+        static inline double eval(double x, const AdaaTanhLUT::Entry* lut) noexcept
+        {
+            if (!std::isfinite(x))
+                return 0.0;
+            if (x >= 0.0)
+            {
+                if (x <= kPosKnee)
+                    return x;
+                const double u = (x - kPosKnee) * kInvPos;
+                return kPosKnee + kPosSpan * AdaaTanhLUT::evalTanh(u, lut);
+            }
+            const double ax = -x;
+            if (ax <= kNegKnee)
+                return x;
+            const double u = (ax - kNegKnee) * kInvNeg;
+            return -(kNegKnee + kNegSpan * AdaaTanhLUT::evalTanh(u, lut));
+        }
+
+        static inline double antideriv(double x, const AdaaTanhLUT::Entry* lut) noexcept
+        {
+            if (!std::isfinite(x))
+                return 0.0;
+            if (x >= 0.0)
+            {
+                if (x <= kPosKnee)
+                    return 0.5 * x * x;
+                const double u  = (x - kPosKnee) * kInvPos;
+                const double lc = AdaaTanhLUT::evalF1(u, lut);
+                return 0.5 * kPosKnee * kPosKnee + kPosKnee * (x - kPosKnee) + kPosSpan * kPosSpan * lc;
+            }
+            const double ax = -x;
+            if (ax <= kNegKnee)
+                return 0.5 * ax * ax;
+            const double u  = (ax - kNegKnee) * kInvNeg;
+            const double lc = AdaaTanhLUT::evalF1(u, lut);
+            return 0.5 * kNegKnee * kNegKnee + kNegKnee * (ax - kNegKnee) + kNegSpan * kNegSpan * lc;
+        }
+
+        static inline double slopeAt(double x) noexcept
+        {
+            if (!std::isfinite(x))
+                return 1.0;
+            if (x >= 0.0)
+            {
+                if (x <= kPosKnee)
+                    return 1.0;
+                const double th = std::tanh((x - kPosKnee) * kInvPos);
+                return std::max(0.25, 1.0 - th * th);
+            }
+            const double ax = -x;
+            if (ax <= kNegKnee)
+                return 1.0;
+            const double th = std::tanh((ax - kNegKnee) * kInvNeg);
+            return std::max(0.25, 1.0 - th * th);
+        }
+
+        inline double process(double x, const AdaaTanhLUT::Entry* lut) noexcept
+        {
+            if (!std::isfinite(x))
+                x = 0.0;
+            const double f1 = antideriv(x, lut);
+            if (!primed)
+            {
+                primed = true;
+                xPrev  = x;
+                f1Prev = f1;
+                return eval(x, lut);
+            }
+
+            const double dx = x - xPrev;
+            const double y  = (std::abs(dx) > 1.0e-4)
+                                ? (f1 - f1Prev) / dx
+                                : eval(0.5 * (x + xPrev), lut);
+
+            xPrev  = x;
+            f1Prev = f1;
+            return y;
+        }
+    };
+
     // Transparent emergency-only output ceiling (leaves 0..0.94 / -0.54 dBFS 100% untouched)
     inline double transparentCeiling(double x) noexcept
     {
@@ -545,17 +653,7 @@ namespace VintageAmpDSP
             {
                 cachedBiasRatio = newBiasRatio;
                 biasRatio       = newBiasRatio;
-                const double absB = std::abs(biasRatio);
-                if (absB <= kTriodeKnee)
-                {
-                    invSech2Bias = 1.0;
-                }
-                else
-                {
-                    const double s  = 1.0 - kTriodeKnee;
-                    const double th = std::tanh((absB - kTriodeKnee) / s);
-                    invSech2Bias    = 1.0 / std::max(0.25, 1.0 - th * th);
-                }
+                invSech2Bias    = 1.0 / AdaaAsymTriode::slopeAt(biasRatio);
             }
         }
 
@@ -621,13 +719,13 @@ namespace VintageAmpDSP
                 gridCapV = 0.0;
             }
 
-            // 5. B+4 Rail-Coupled Asymmetric Plate Transfer (v9.4.1: kTriodeKnee = 0.08)
+            // 5. B+4 Rail-Coupled Asymmetric 12AX7 Plate Transfer (Exact C2 ADAA-1)
             const double vNorm         = vg * invPlateHeadroom * invRail;
             const double dynBias       = biasRatio - cathBiasV * 0.09;
-            const double dynBiasOffset = AdaaLinearKnee::eval(dynBias, kTriodeKnee, lut);
+            const double dynBiasOffset = AdaaAsymTriode::eval(dynBias, lut);
             const double plateIn       = vNorm + dynBias;
             const double plateOut      = (effHeadroom * invSech2Bias)
-                                       * (plateSat.process(plateIn, kTriodeKnee, lut) - dynBiasOffset);
+                                       * (plateSat.process(plateIn, lut) - dynBiasOffset);
 
             // Update Dynamic Cathode Cap Shift (Rk//Ck touch bloom)
             const double cathTarget = std::clamp(std::max(0.0, vNorm - 0.38) * 0.14, 0.0, 0.10);
@@ -684,7 +782,7 @@ namespace VintageAmpDSP
         double gridCapV      = 0.0;
 
         double drive = 1.15;
-        AdaaLinearKnee plateSat;
+        AdaaAsymTriode plateSat;
     };
 
     // --------------------------------------------------------------------------
@@ -1395,7 +1493,8 @@ namespace VintageAmpDSP
             double ltpPHeadroom, ltpNHeadroom;
             double invLtpP, invLtpN;
             double ltpBiasP, ltpBiasN;
-            double pwrSupplyScale, invPwrSupply;
+            double pwrPlateScale, invPwrPlate;
+            double screenDrive, pwrGridThresh;
             double otFluxScale, invOtFluxScale;
         };
 
@@ -1420,6 +1519,10 @@ namespace VintageAmpDSP
 
             jaRateScale = std::clamp(fs / 192000.0, 0.20, 2.0);
             jaLeakCoeff = std::exp(-1.0 / (0.065 * fs));
+
+            // 6L6GC 1.5k grid stopper + 0.1uF / 220k (22ms) coupling-cap bias shift
+            pwrGridChg  = 1.0 - std::exp(-1.0 / std::max(1.0, 0.012 * fs));
+            pwrGridDis  = 1.0 - std::exp(-1.0 / std::max(1.0, 0.022 * fs));
 
             initialized = false;
             setConfiguration(false);
@@ -1446,6 +1549,8 @@ namespace VintageAmpDSP
             outDcState  = 0.0;
             otPrevH     = 0.0;
             otMirr      = 0.0;
+            pwrGridCapP = 0.0;
+            pwrGridCapN = 0.0;
             ltpSatP.reset();
             ltpSatN.reset();
             tube6L6Pos.reset();
@@ -1465,6 +1570,8 @@ namespace VintageAmpDSP
             outDcState  = flushDenormal(outDcState);
             otPrevH     = flushDenormal(otPrevH);
             otMirr      = flushDenormal(otMirr);
+            pwrGridCapP = flushDenormal(pwrGridCapP);
+            pwrGridCapN = flushDenormal(pwrGridCapN);
             for (int i = 0; i < 2; ++i)
             {
                 rlZ1[i] = flushDenormal(rlZ1[i]);
@@ -1486,8 +1593,14 @@ namespace VintageAmpDSP
             rc.ltpBiasN       = (crossfireMod ? 0.014 : 0.014) * b3;
 
             const double ab763Scale = crossfireMod ? 1.24 : 1.16;
-            rc.pwrSupplyScale = ab763Scale * (0.72 * b1 + 0.28 * b2);
-            rc.invPwrSupply   = 1.0 / std::max(0.55, rc.pwrSupplyScale);
+            const double nomRail    = crossfireMod ? 1.05 : 0.95;
+            const double b2Norm     = std::clamp(b2 / nomRail, 0.70, 1.15);
+
+            // B+1: 6L6GC 플레이트 최대 스윙 헤드룸 / B+2: 스크린 그리드 증폭(gm) 압축 분리
+            rc.pwrPlateScale = ab763Scale * b1;
+            rc.invPwrPlate   = 1.0 / std::max(0.55, rc.pwrPlateScale);
+            rc.screenDrive   = 0.25 + 0.75 * b2Norm;
+            rc.pwrGridThresh = (crossfireMod ? 0.88 : 0.82) * b2Norm;
 
             // 40W 022848 OT 철심 포화 민감도
             rc.otFluxScale    = (crossfireMod ? 0.52 : 0.58) / std::max(0.55, b1);
@@ -1517,9 +1630,10 @@ namespace VintageAmpDSP
             const double ltpN = rc.ltpNHeadroom * ltpSatN.process((-piDiff + rc.ltpBiasN) * rc.invLtpN, lut);
             const double piOut = 0.5 * (ltpP - ltpN);
 
-            // 4. '68 AB763 Fixed-Bias Class-AB1 Dual 6L6GC Push-Pull (40W)
-            const double openLoopDrive = currentMod ? 2.58 : 2.40;
-            const double sc            = (piOut * openLoopDrive) * rc.invPwrSupply;
+            // 4. '68 AB763 Fixed-Bias Class-AB1/AB2 Dual 6L6GC Push-Pull (40W)
+            //    B+2 스크린 압축(screenDrive) + 1.5k/0.1uF 그리드 전도 및 바이어스 시프트
+            const double openLoopDrive = (currentMod ? 2.58 : 2.40) * rc.screenDrive;
+            const double sc            = (piOut * openLoopDrive) * rc.invPwrPlate;
 
             const double kneeT    = currentMod ? 0.10 : 0.14;
             const double kPosGain = currentMod ? 1.085 : 1.045;
@@ -1529,13 +1643,32 @@ namespace VintageAmpDSP
             constexpr double kIdleHalf    = 0.0974679434; // 0.5 * sqrt(0.038)
             const double kBiasDc = AdaaLinearKnee::eval(kIdleHalf * kPosGain, kneeT, lut)
                                  - AdaaLinearKnee::eval(kIdleHalf * kNegGain, kneeT, lut);
-            const double rad  = std::sqrt(sc * sc + kAbOverlapSq);
-            const double sPos = 0.5 * ( sc + rad);
-            const double sNeg = 0.5 * (-sc + rad);
 
-            const double posBranch   = tube6L6Pos.process(sPos * kPosGain, kneeT, lut);
-            const double negBranch   = tube6L6Neg.process(sNeg * kNegGain, kneeT, lut);
-            const double powerOutRaw = (posBranch - negBranch - kBiasDc) * rc.pwrSupplyScale;
+            const double vP =  sc - pwrGridCapP;
+            const double vN = -sc - pwrGridCapN;
+            const double sPosRaw = 0.5 * (vP + std::sqrt(vP * vP + kAbOverlapSq));
+            const double sNegRaw = 0.5 * (vN + std::sqrt(vN * vN + kAbOverlapSq));
+
+            // Analytical ZDF 6L6GC Forward Grid Conduction (k = 0.85, eps = 0.012)
+            constexpr double kPwrC1   = 0.77027027;
+            constexpr double kPwrC2   = 0.22972973;
+            constexpr double kPwrKEps = 0.0222;
+            const double vth    = rc.pwrGridThresh;
+            const double vgZero = kPwrC2 * (std::sqrt(vth * vth + kPwrKEps) - vth);
+
+            const double uP    = sPosRaw - vth;
+            const double vgPos = std::max(0.0, vth + kPwrC1 * uP - kPwrC2 * std::sqrt(uP * uP + kPwrKEps) + vgZero);
+            const double uN    = sNegRaw - vth;
+            const double vgNeg = std::max(0.0, vth + kPwrC1 * uN - kPwrC2 * std::sqrt(uN * uN + kPwrKEps) + vgZero);
+
+            const double igP = (sPosRaw > vgPos) ? (sPosRaw - vgPos) : 0.0;
+            const double igN = (sNegRaw > vgNeg) ? (sNegRaw - vgNeg) : 0.0;
+            pwrGridCapP = std::clamp(pwrGridCapP + (pwrGridChg * 0.55) * igP - pwrGridDis * pwrGridCapP, 0.0, 0.20);
+            pwrGridCapN = std::clamp(pwrGridCapN + (pwrGridChg * 0.55) * igN - pwrGridDis * pwrGridCapN, 0.0, 0.20);
+
+            const double posBranch   = tube6L6Pos.process(vgPos * kPosGain, kneeT, lut);
+            const double negBranch   = tube6L6Neg.process(vgNeg * kNegGain, kneeT, lut);
+            const double powerOutRaw = (posBranch - negBranch - kBiasDc) * rc.pwrPlateScale;
 
             // Accumulate 6L6GC power current demand for 1x Multi-Stage B+1..B+4 Ladder
             currentAcc += std::abs(powerOutRaw);
@@ -1650,6 +1783,8 @@ namespace VintageAmpDSP
         double nfbLpG   = 0.21,    nfbState = 0.0;
         double outDcG   = 0.00013, outDcState = 0.0;
         double otPrevH  = 0.0,     otMirr = 0.0;
+        double pwrGridChg = 0.0004, pwrGridDis = 0.00024;
+        double pwrGridCapP = 0.0,  pwrGridCapN = 0.0;
 
         AdAaSymSat     ltpSatP;
         AdAaSymSat     ltpSatN;
