@@ -249,12 +249,12 @@ namespace VintageAmpDSP
     // --------------------------------------------------------------------------
     struct AdaaAsymTriode
     {
-        static constexpr double kPosKnee  = 0.18;
+        static constexpr double kPosKnee  = 0.14;
         static constexpr double kPosLimit = 0.92;
         static constexpr double kPosSpan  = kPosLimit - kPosKnee;
         static constexpr double kInvPos   = 1.0 / kPosSpan;
 
-        static constexpr double kNegKnee  = 0.42;
+        static constexpr double kNegKnee  = 0.02;
         static constexpr double kNegLimit = 1.18;
         static constexpr double kNegSpan  = kNegLimit - kNegKnee;
         static constexpr double kInvNeg   = 1.0 / kNegSpan;
@@ -480,12 +480,12 @@ namespace VintageAmpDSP
     class InputGridStopper
     {
     public:
-        void prepare(double sampleRate)
+        void prepare(double sampleRate, uint32_t seedOffset = 0u)
         {
             fs = std::max(8000.0, sampleRate);
             constexpr double cMiller = 115e-12;
             const double w34k  = 1.0 / (34000.0  * cMiller);
-            const double w100k = 1.0 / (50000.0 * cMiller);
+            const double w100k = 1.0 / (100000.0 * cMiller);
             const double k34   = std::tan(std::min(w34k  / (2.0 * fs), 1.45));
             const double k100  = std::tan(std::min(w100k / (2.0 * fs), 1.45));
             g34k  = k34  / (1.0 + k34);
@@ -496,6 +496,9 @@ namespace VintageAmpDSP
             const double wHum = 2.0 * kPi * 60.0 / fs;
             humDCos = std::cos(wHum);
             humDSin = std::sin(wHum);
+
+            noiseSeed = 0x13579bdfu ^ (seedOffset * 0x9e3779b9u);
+            if (noiseSeed == 0u) noiseSeed = 0x13579bdfu;
             reset();
         }
 
@@ -949,7 +952,7 @@ namespace VintageAmpDSP
 
             const double w0    = std::sqrt(w2 * w3);
             const double svfK  = (w2 + w3) / std::max(w0, 1e-6);
-            const double svfG  = std::tan(std::min(w0 / (2.0 * fs), 1.45));
+            const double svfG  = w0 / (2.0 * fs);
             const double invB3 = 1.0 / std::max(b3, 1e-30);
             const double d1 = b2 * invB3;
             const double d0 = b1 * invB3;
@@ -1082,7 +1085,6 @@ namespace VintageAmpDSP
                 }
                 else
                 {
-                    tLpG        = 0.5;
                     tBrightGain = 0.0;
                 }
 
@@ -1508,7 +1510,7 @@ namespace VintageAmpDSP
             const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
             const double kOtHf   = std::tan(std::min(kPi * 14500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * 15500.0 / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * std::min(42000.0, fs * 0.35) / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
             otCoreG  = kOtCore / (1.0 + kOtCore);
@@ -1516,11 +1518,11 @@ namespace VintageAmpDSP
             nfbLpG   = kNfb    / (1.0 + kNfb);
             outDcG   = kDcOut  / (1.0 + kDcOut);
 
-            jaRateScale = std::clamp(fs / 192000.0, 0.20, 2.0);
-            jaLeakCoeff = std::exp(-1.0 / (0.065 * fs));
+            jaRelaxAlpha = 1.0 - std::exp(-1.0 / std::max(1.0, 0.000113 * fs));
+            jaLeakCoeff  = std::exp(-1.0 / (0.065 * fs));
 
             // 6L6GC 1.5k grid stopper + 0.1uF / 220k (22ms) coupling-cap bias shift
-            pwrGridChg  = 1.0 - std::exp(-1.0 / std::max(1.0, 0.012 * fs));
+            pwrGridChg  = 1.0 - std::exp(-1.0 / std::max(1.0, 0.002 * fs));
             pwrGridDis  = 1.0 - std::exp(-1.0 / std::max(1.0, 0.022 * fs));
 
             initialized = false;
@@ -1544,6 +1546,7 @@ namespace VintageAmpDSP
         void reset() noexcept
         {
             nfbState    = 0.0;
+            nfbOut      = 0.0;
             piHpState   = 0.0;
             otSubState  = 0.0;
             otCoreState = 0.0;
@@ -1565,6 +1568,7 @@ namespace VintageAmpDSP
         void sanitize() noexcept
         {
             nfbState    = flushDenormal(nfbState);
+            nfbOut      = flushDenormal(nfbOut);
             piHpState   = flushDenormal(piHpState);
             otSubState  = flushDenormal(otSubState);
             otCoreState = flushDenormal(otCoreState);
@@ -1624,10 +1628,10 @@ namespace VintageAmpDSP
             const double piCoupled = x - piLp;
 
             // 2. Closed-Loop Global Negative Feedback ('68 AB763 2-ohm tap, 820R/100R 느슨한 댐핑)
-            const double nfbBeta = currentMod ? 0.15 : 0.19;
+            const double nfbBeta = currentMod ? 0.25 : 0.30;
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
-            const double piDiff = piCoupled - nfbBeta * nfbState;
+            const double piDiff = piCoupled - nfbBeta * nfbOut;
             const double ltpOffP = AdaaTanhLUT::evalTanh(rc.ltpBiasP * rc.invLtpP, lut);
             const double ltpOffN = AdaaTanhLUT::evalTanh(rc.ltpBiasN * rc.invLtpN, lut);
             const double ltpP = rc.ltpPHeadroom * (ltpSatP.process(( piDiff + rc.ltpBiasP) * rc.invLtpP, lut) - ltpOffP);
@@ -1636,7 +1640,7 @@ namespace VintageAmpDSP
 
             // 4. '68 AB763 Fixed-Bias Class-AB1/AB2 Dual 6L6GC Push-Pull (40W)
             //    B+2 스크린 압축(screenDrive) + 1.5k/0.1uF 그리드 전도 및 바이어스 시프트
-            const double openLoopDrive = (currentMod ? 2.58 : 2.40) * rc.screenDrive;
+            const double openLoopDrive = (currentMod ? 4.25 : 4.00) * rc.screenDrive;
             const double sc            = (piOut * openLoopDrive) * rc.invPwrPlate;
 
             const double kneeT    = currentMod ? 0.12 : 0.14;
@@ -1695,7 +1699,7 @@ namespace VintageAmpDSP
             const double mAn     = otCoreSat.process(H + 0.16 * otMirr, lut);
             const double dir     = (dH >= 0.0) ? 1.0 : -1.0;
             const double deltaM  = mAn - otMirr;
-            const double pinStep = std::min(0.85, std::abs(dH) * 6.5 * jaRateScale + 0.045 / jaRateScale);
+            const double pinStep = std::min(0.85, std::abs(dH) * 6.5 + jaRelaxAlpha);
             const double dmIrr   = (dir * deltaM > 0.0) ? (deltaM * pinStep) : (deltaM * 0.08 * pinStep);
             otMirr = std::clamp((otMirr + dmIrr) * jaLeakCoeff, -1.35, 1.35);
 
@@ -1720,6 +1724,7 @@ namespace VintageAmpDSP
             const double vNfb = (loadedOut - nfbState) * nfbLpG;
             const double nfbNext = vNfb + nfbState;
             nfbState = nfbNext + vNfb;
+            nfbOut   = nfbNext;
 
             // 8. 8 Hz Output DC Blocker + Stock<->Mod loudness match
             const double vDcOut = (loadedOut - outDcState) * outDcG;
@@ -1734,10 +1739,10 @@ namespace VintageAmpDSP
     private:
         void updateReactiveLoad(bool crossfireMod) noexcept
         {
-            const double resGainDb = crossfireMod ? 1.05 : 1.15;
-            const double indGainDb = crossfireMod ? 0.85 : 0.75;
+            const double resGainDb = crossfireMod ? 2.40 : 2.60;
+            const double indGainDb = crossfireMod ? 1.55 : 1.40;
 
-            modLevelMatch = crossfireMod ? 0.78 : 0.90;
+            modLevelMatch = crossfireMod ? 0.71 : 0.82;
 
             calcRlPeaking(0, 92.0,   2.2,  resGainDb);
             calcRlPeaking(1, 2600.0, 1.15, indGainDb);
@@ -1772,7 +1777,7 @@ namespace VintageAmpDSP
         }
 
         double fs = 192000.0;
-        double jaRateScale = 1.0;
+        double jaRelaxAlpha = 0.045;
         double jaLeakCoeff = 0.9999;
         bool currentMod = false;
         bool initialized = false;
@@ -1784,7 +1789,7 @@ namespace VintageAmpDSP
         double otSubHpG = 0.00042, otSubState = 0.0;
         double otCoreG  = 0.0017,  otCoreState = 0.0;
         double otHfG    = 0.18,    otHfState = 0.0;
-        double nfbLpG   = 0.21,    nfbState = 0.0;
+        double nfbLpG   = 0.21,    nfbState = 0.0, nfbOut = 0.0;
         double outDcG   = 0.00013, outDcState = 0.0;
         double otPrevH  = 0.0,     otMirr = 0.0;
         double pwrGridChg = 0.0004, pwrGridDis = 0.00024;
@@ -1857,9 +1862,9 @@ namespace VintageAmpDSP
 
             calcHighPass (6, 50.0,    0.7071);
             calcPeaking  (7, 285.0,   1.25, -0.65);
-            calcLowPass  (8, 10800.0, 0.62);
+            calcLowPass  (8, 5400.0,  0.78);
             calcPeaking  (9, 110.0,   0.85, +0.55);
-            calcHighShelf(10, 10200.0, 0.65, +1.10);
+            calcPeaking  (10, 5800.0, 3.20, -4.00);
 
             reset();
         }
@@ -1929,10 +1934,13 @@ namespace VintageAmpDSP
             coneMidHpSt = mh + vMh;
             const double midBand = ml - mh;
 
-            // Monotonic H2 cone breakup (prevents wavefolding on hot pedals)
+            // Pure ADAA-1 asymmetric cone breakup (eliminates 1x aliasing)
             const auto* lut = AdaaTanhLUT::getTable();
-            const double midDrv  = midBand * 1.05;
-            const double midHarm = coneMidSat.process(midDrv + 0.11 * midDrv * AdaaTanhLUT::evalTanh(midDrv, lut), lut) * (1.0 / 1.05) - midBand;
+            constexpr double kConeBias = 0.18;
+            constexpr double kConeNorm = 1.0 / (1.05 * 0.968287);
+            const double coneBiasOff   = AdaaTanhLUT::evalTanh(kConeBias, lut);
+            const double midDrv        = midBand * 1.05;
+            const double midHarm       = (coneMidSat.process(midDrv + kConeBias, lut) - coneBiasOff) * kConeNorm - midBand;
             mech += midHarm * (crossfireMod ? 0.15 : 0.19);
 
             const double absX = std::abs(mech);
@@ -1988,10 +1996,13 @@ namespace VintageAmpDSP
             ironLpState = ironLow + vIr;
             const double ironHigh = cabSig - ironLow;
 
-            // Monotonic H2 console iron transformer saturation
+            // Pure ADAA-1 asymmetric console iron transformer saturation
             constexpr double kIronHead = 2.4;
-            const double iu = ironLow / kIronHead;
-            double cOut = kIronHead * ironSat.process(iu + 0.042 * iu * AdaaTanhLUT::evalTanh(iu, lut), lut) + ironHigh;
+            constexpr double kIronBias = 0.09;
+            constexpr double kIronNorm = 1.008122;
+            const double ironBiasOff   = AdaaTanhLUT::evalTanh(kIronBias, lut);
+            const double iu            = ironLow / kIronHead;
+            double cOut = (kIronHead * kIronNorm) * (ironSat.process(iu + kIronBias, lut) - ironBiasOff) + ironHigh;
 
             for (int i = 9; i < kNumBiquads; ++i)
             {
@@ -2556,12 +2567,10 @@ public:
             dryDelayBuf[ch].assign(dryDelaySize, 0.0f);
             dryDelayWrite[ch] = 0;
 
-            revSendBuf1x[ch].assign(static_cast<size_t>(preparedMaxBlockSize), 0.0);
-            revRetBuf1x[ch].assign(static_cast<size_t>(preparedMaxBlockSize), 0.0);
             prevRevWet1x[ch] = 0.0;
 
             bPlusLadder[ch].prepare(baseSampleRate);
-            inputStopper[ch].prepare(osSampleRate);
+            inputStopper[ch].prepare(osSampleRate, static_cast<uint32_t>(ch));
             v2aPreamp[ch].prepare(osSampleRate);
             toneStack[ch].prepare(osSampleRate);
             volumeBright[ch].prepare(osSampleRate);
@@ -2576,6 +2585,7 @@ public:
         stereoRoom.prepare(baseSampleRate);
 
         dryScratch.setSize(2, preparedMaxBlockSize, false, true, true);
+        osScratch.setSize(2, preparedMaxBlockSize, false, true, true);
 
         const bool isBypassed = pBypass->load() > 0.5f;
         const double initTrim = static_cast<double>(juce::Decibels::decibelsToGain(pInputGain->load()))
@@ -3038,11 +3048,29 @@ private:
             runAmpCore(osBlock, osFactor);
             oversampler->processSamplesDown(subBlock);
         }
+        else if (useOversampling && oversampler != nullptr)
+        {
+            for (int ch = 0; ch < activeDspCh; ++ch)
+                osScratch.copyFrom(ch, 0, buffer, ch, startSample, numSamples);
+            for (int ch = activeDspCh; ch < dspChannels; ++ch)
+                osScratch.clear(ch, 0, numSamples);
+
+            juce::dsp::AudioBlock<float> scratchFull(osScratch);
+            auto scratchSub = scratchFull.getSubBlock(0, static_cast<size_t>(numSamples))
+                                         .getSubsetChannelBlock(0, static_cast<size_t>(dspChannels));
+            const size_t osFactor = static_cast<size_t>(oversampler->getOversamplingFactor());
+            auto osBlock = oversampler->processSamplesUp(scratchSub);
+            runAmpCore(osBlock, osFactor);
+            oversampler->processSamplesDown(scratchSub);
+
+            for (int ch = 0; ch < activeDspCh; ++ch)
+                buffer.copyFrom(ch, startSample, osScratch, ch, 0, numSamples);
+        }
         else
         {
             runAmpCore(subBlock, 1u);
         }
-
+        
         // --- Stage C (1x Base Rate): Dynamic 4x10" CTS Open-Back Cab (or Pure DI) + Stereo Room ---
         for (int ch = 0; ch < activeDspCh; ++ch)
         {
@@ -3172,9 +3200,8 @@ private:
     size_t dryDelaySize = 16;
     size_t dryDelayWrite[2] = { 0, 0 };
     juce::AudioBuffer<float> dryScratch;
+    juce::AudioBuffer<float> osScratch;
 
-    std::vector<double> revSendBuf1x[2];
-    std::vector<double> revRetBuf1x[2];
     double prevRevWet1x[2] = { 0.0, 0.0 };
 
     juce::SmoothedValue<double, juce::ValueSmoothingTypes::Linear> inputTrimSmooth[2];
@@ -3790,6 +3817,7 @@ public:
         roomLabel.setBounds(629, 287, 54, 30);
         cabLabel.setBounds(698, 292, 66, 20);
         cabButton.setBounds(770, 285, 56, 34);
+        jewelBounds = juce::Rectangle<float>(812.0f, 82.0f, 24.0f, 24.0f);
 
         rebuildStaticBackground();
         repaint();
