@@ -2855,48 +2855,6 @@ private:
                     }
                 }
             }
-
-
-                    for (size_t baseIdx = 0; baseIdx < nBase; ++baseIdx)
-                    {
-                        revRetBuf1x[ch][baseIdx] = springReverb1x[ch].processWetOnly(
-                            revSendBuf1x[ch][baseIdx], crossfireMod, b3Snap, invB3Snap, lut);
-                    }
-
-                    for (size_t baseIdx = 0; baseIdx < nBase; ++baseIdx)
-                    {
-                        const double b1 = bPlusLadder[ch].b1;
-                        const double b2 = bPlusLadder[ch].b2;
-                        const double b3 = bPlusLadder[ch].b3;
-                        const double b4 = bPlusLadder[ch].b4;
-                        const double invB4 = 1.0 / b4;
-                        const auto railCache = VintageAmpDSP::PowerAmpStage::makeRailCache(b1, b2, b3, crossfireMod);
-
-                        const double w0 = prevRevWet1x[ch];
-                        const double w1 = revRetBuf1x[ch][baseIdx];
-                        prevRevWet1x[ch] = w1;
-
-                        double currentAcc = 0.0;
-                        float* subPtr = samples + baseIdx * osFactor;
-
-                        for (size_t k = 0; k < osFactor; ++k)
-                        {
-                            const double tremInt = tremIntSmooth[ch].getNextValue();
-                            const double frac    = static_cast<double>(k + 1u) * invOsFactor;
-                            const double wet     = w0 + frac * (w1 - w0);
-
-                            double x = static_cast<double>(subPtr[k]) + wet;
-                            x = v4bReverbRecovery[ch].processSample(x * v1MixBoost, b4, invB4, lut);
-                            x = tremolo[ch].processSample(x, tremInt, crossfireMod);
-                            x = powerAmp[ch].processSample(x, cabSimOn, railCache, lut, currentAcc);
-                            subPtr[k] = static_cast<float>(x);
-                        }
-
-                        const double currentDemand = std::min(1.0, 0.55 * (currentAcc * invOsFactor));
-                        bPlusLadder[ch].step(currentDemand, crossfireMod);
-                    }
-                }
-            }
         };
 
         if (useOversampling && oversampler != nullptr && activeDspCh == dspChannels)
