@@ -15,9 +15,27 @@
 #include <memory>
 
 // ==============================================================================
-// CROSSFIRE AMP PLUGIN - RAW / GRITTY ANALOG EDITION (v9.4.2 — ORIGINAL '78 SILVERFACE UI)
-// Dedicated Flagship: '78 Silverface SupaDupa Reverb (70W Ultralinear, 4x10" CTS)
-//                     + Authentic Cesar Diaz Mod + Phase-Safe True Stereo Studio Room
+// CROSSFIRE AMP PLUGIN - AUTHENTIC '68 AB763 EDITION (v9.5.0 — CIRCUIT-ACCURATE OVERHAUL)
+// Dedicated Flagship: '68 AB763 SupaDupa Reverb (40W Fixed-Bias 6L6GC, 4x10" CTS)
+//                     + Authentic Cesar Diaz Mod (Pulled V1, SS Rectifier, Tremolo Bypass)
+//                     + Phase-Safe True Stereo Studio Room
+//
+// v9.5.0 Schematic-Level Circuit Overhaul (Eliminating Artificial Upper-Mid Glare):
+//   1. Silverface78ToneStack: Restored authentic AB763 C3 = 0.047uF mid cap, Rs = 38.5k,
+//      consistent Fender 30% audio tapers (1.70), and exact tan() SVF prewarping.
+//   2. VolumeAndBrightStage: Modeled exact 2nd-order passive RC network including V2B's
+//      120pF Miller capacitance loading the 1M Volume wiper (variable 5-10 kHz LPF when
+//      Bright OFF, physically accurate Cb/(Cb+Cm) ceiling when Bright ON).
+//   3. DryReverbShimmer: Replaced un-terminated +3.05 dB boost with exact AB763
+//      (3.3M // 10pF) into (220k // 130pF V4B Miller) lead-lag network (+1.16 dB shelf).
+//   4. Authentic Cesar Diaz Mod: Fixed V2B to pulled-V1 solo 820R//25uF (hotter bias, full
+//      lows — removed bogus 86.7 Hz bass cut), authentic V4B->PI 220k unshunted 9.5 kHz
+//      Miller rolloff, 68k single input stopper, and 34 Hz PI coupling HPF.
+//   5. TriodeStageZDF & PowerAmpStage: Natural 12AX7 thermal grid knee (eps=0.018),
+//      authentic 40W Schumacher 022848 OT 11.5 kHz HF rolloff, and voice-coil inductive
+//      high-shelf reactive load (replacing resonant 2.6 kHz peaking bell).
+//   6. DynamicSpeakerStage: Revoiced 4x10" CTS open-back EQ to eliminate double mid-scoop
+//      and stacked 2-4 kHz peaks; warmed cone breakup band (1.4-2.8 kHz).
 //
 // v9.4.1 Headroom & Breakup Calibration (Fixing v9.4 Overly Wide Headroom):
 //   1. TriodeStageZDF:
@@ -483,13 +501,13 @@ namespace VintageAmpDSP
         void prepare(double sampleRate, uint32_t seedOffset = 0u)
         {
             fs = std::max(8000.0, sampleRate);
-            constexpr double cMiller = 115e-12;
-            const double w34k  = 1.0 / (34000.0  * cMiller);
-            const double w100k = 1.0 / (100000.0 * cMiller);
-            const double k34   = std::tan(std::min(w34k  / (2.0 * fs), 1.45));
-            const double k100  = std::tan(std::min(w100k / (2.0 * fs), 1.45));
-            g34k  = k34  / (1.0 + k34);
-            g100k = k100 / (1.0 + k100);
+            constexpr double cMiller = 120e-12; // 12AX7A Cin (~105pF) + socket stray (~15pF)
+            const double w34k  = 1.0 / (34000.0 * cMiller); // Stock Input 1 (68k || 68k = 34k -> ~39 kHz)
+            const double w68k  = 1.0 / (68000.0 * cMiller); // Diaz Mod single 68k stopper (~19.5 kHz)
+            const double k34   = std::tan(std::min(w34k / (2.0 * fs), 1.45));
+            const double k68   = std::tan(std::min(w68k / (2.0 * fs), 1.45));
+            g34k  = k34 / (1.0 + k34);
+            g100k = k68 / (1.0 + k68);
 
             const double kNoise = std::tan(std::min(kPi * 2600.0 / fs, 1.45));
             noiseLpG = kNoise / (1.0 + kNoise);
@@ -613,7 +631,7 @@ namespace VintageAmpDSP
             {
                 cachedMillerFc = fc;
                 const double fLo = std::clamp(fc, 1000.0, fs * 0.40);
-                const double fHi = std::clamp(fc * 1.65, fLo, fs * 0.43);
+                const double fHi = std::clamp(fc * 1.30, fLo, fs * 0.43);
                 const double kLo = std::tan(std::min(kPi * fLo / fs, 1.45));
                 const double kHi = std::tan(std::min(kPi * fHi / fs, 1.45));
                 millerG   = kLo / (1.0 + kLo);
@@ -635,12 +653,12 @@ namespace VintageAmpDSP
         {
             drive = driveAmount;
 
-            // v9.4.1: crisp 12AX7 forward grid conduction knee (eps = 0.005)
+            // v9.5.0: authentic 12AX7 thermal grid-cathode conduction knee (eps = 0.018)
             const double kCond = std::clamp(0.68 + 1.75 * gridBlockWeight, 0.50, 1.45);
             if (kCond != cachedGridCond)
             {
                 cachedGridCond = kCond;
-                constexpr double eps = 0.005;
+                constexpr double eps = 0.018;
                 const double invOnePlusK = 1.0 / (1.0 + kCond);
                 zdfC1   = (1.0 + 0.5 * kCond) * invOnePlusK;
                 zdfC2   = (0.5 * kCond) * invOnePlusK;
@@ -836,15 +854,17 @@ namespace VintageAmpDSP
             lastB   = bass;
             lastMod = crossfireMod;
 
-            const double tExp = crossfireMod ? 1.65 : 1.50;
-            const double mExp = 1.00;
-            const double bExp = crossfireMod ? 1.85 : 1.65;
+            // Authentic Fender CTS 30% audio taper (Treble/Bass) & Linear 10k Middle (identical Stock & Mod)
+            (void)crossfireMod;
+            constexpr double tExp = 1.70;
+            constexpr double mExp = 1.00;
+            constexpr double bExp = 1.70;
 
             const double t = std::pow(std::clamp(treble, 0.001, 0.999), tExp);
             const double m = std::pow(std::clamp(middle, 0.001, 0.999), mExp);
             const double b = std::pow(std::clamp(bass,   0.001, 0.999), bExp);
 
-            constexpr double Rs = 38000.0;
+            constexpr double Rs = 38500.0; // V2A 12AX7A plate output Z (100k || 62.5k)
             constexpr double RL = 1000000.0;
             constexpr double R1 = 100000.0;
             constexpr double R2 = 250000.0;
@@ -857,7 +877,7 @@ namespace VintageAmpDSP
 
             constexpr double C1 = 250e-12;
             constexpr double C2 = 0.1e-6;
-            constexpr double C3 = 0.022e-6; // '68 AB763 Super Reverb 실기 미드 캡
+            constexpr double C3 = 0.047e-6; // Authentic '68 AB763 Super Reverb Vibrato Ch mid cap (C17 = 0.047uF)
 
             const double Rbm = Rb + Rm;
             const double Rt  = R2;
@@ -952,7 +972,7 @@ namespace VintageAmpDSP
 
             const double w0    = std::sqrt(w2 * w3);
             const double svfK  = (w2 + w3) / std::max(w0, 1e-6);
-            const double svfG  = w0 / (2.0 * fs);
+            const double svfG  = std::tan(std::min(w0 / (2.0 * fs), 1.45));
             const double invB3 = 1.0 / std::max(b3, 1e-30);
             const double d1 = b2 * invB3;
             const double d0 = b1 * invB3;
@@ -1027,23 +1047,37 @@ namespace VintageAmpDSP
     };
 
     // --------------------------------------------------------------------------
-    // Post-Tone-Stack 1M Audio Volume Pot + Authentic 120pF Bright Switch (TPT)
-    // v9.4.2: Removed 0.03 floor so Volume 1.0 fully mutes (incl. Bright ON)
+    // Post-Tone-Stack 1M Audio Volume Pot + Authentic 120pF Bright Switch
+    // + Exact V2B 120pF Miller Capacitance Loading (Factored 2-Pole TPT)
+    //
+    // Circuit: Vin --Rs-- (Rtop || Cb) -- Wiper(V2B Grid) -- (Rbot || Cm) -- GND
+    //   - Bright OFF: Exact variable-cutoff Miller LPF (~6.9 kHz @ Vol 6, ~4.9 kHz @ Vol 8)
+    //   - Bright ON : Exact Cb/(Cb+Cm) capacitive ceiling + Rs HF rolloff (no artificial glare)
+    //   - Volume 1.0: Clean full mute (including Bright ON)
     // --------------------------------------------------------------------------
     class VolumeAndBrightStage
     {
     public:
         void prepare(double sampleRate)
         {
-            fs = sampleRate;
+            fs = std::max(8000.0, sampleRate);
             smoothAlpha = timeConstantToAlpha(0.008, fs);
             dirty = true;
             reset();
             setTarget(0.55, false, false, 82000.0, true);
         }
 
-        void reset() noexcept { lpState = 0.0; }
-        void sanitize() noexcept { lpState = flushDenormal(lpState); }
+        void reset() noexcept
+        {
+            lp1State = 0.0;
+            lp2State = 0.0;
+        }
+
+        void sanitize() noexcept
+        {
+            lp1State = flushDenormal(lp1State);
+            lp2State = flushDenormal(lp2State);
+        }
 
         void setTarget(double volumeNorm, bool brightOn,
                        bool crossfireMod, double sourceZ = 82000.0,
@@ -1060,39 +1094,71 @@ namespace VintageAmpDSP
                 lastMod     = crossfireMod;
                 lastSourceZ = sourceZ;
 
+                (void)crossfireMod;
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
-                // 빈티지 CTS 1M Audio(Log) 포트 커브 (~15~18% @ 정오)
-                const double taperExp = crossfireMod ? 2.25 : 2.35;
-                const double alpha = std::pow(vClamped, taperExp);
+                // Vintage CTS 1M Audio (Log) pot curve (~19% @ noon)
+                const double alpha = std::pow(vClamped, 2.35);
 
                 constexpr double Rp = 1000000.0;
                 const double     Rs = std::clamp(sourceZ, 5000.0, 220000.0);
-                constexpr double Cb = 120e-12;
+                const double     Cb = brightOn ? 120.0e-12 : 0.0;
+                constexpr double Cm = 120.0e-12; // V2B 12AX7A Miller capacitance + socket stray
                 const double Rtop = Rp * (1.0 - alpha);
                 const double Rbot = Rp * alpha;
 
-                const double gDc  = Rbot / (Rs + Rp);
-                const double gInf = Rbot / (Rs + Rbot);
+                const double gDc = Rbot / (Rs + Rp);
 
-                tDcGain = gDc;
-
-                if (brightOn && Rtop > 1.0)
+                // C1-smooth prewarped TPT pole mapping (exact tan() up to fs/4, monotonic -> 1.0 above)
+                auto omegaToTptG = [this](double wp) noexcept -> double
                 {
-                    const double wp = (Rs + Rp) / (Rtop * (Rs + Rbot) * Cb);
-                    const double k  = std::tan(std::min(wp / (2.0 * fs), 1.45));
-                    tLpG        = k / (1.0 + k);
-                    tBrightGain = std::max(0.0, gInf - gDc);
+                    if (wp >= 1.0e11)
+                        return 1.0;
+                    const double x = wp / (2.0 * fs);
+                    constexpr double kPiOver4 = 0.7853981633974483;
+                    const double k = (x < kPiOver4) ? std::tan(x) : (1.0 + 2.0 * (x - kPiOver4));
+                    return k / (1.0 + k);
+                };
+
+                if (gDc <= 1.0e-12)
+                {
+                    tDcGain  = 0.0;
+                    tHp1Gain = 0.0;
+                    tLp1G    = 1.0;
+                    tLp2G    = 1.0;
                 }
                 else
                 {
-                    tBrightGain = 0.0;
+                    const double a0 = Rs + Rp;
+                    const double a1 = Rtop * Cb * (Rs + Rbot) + Rbot * Cm * (Rs + Rtop);
+                    const double a2 = Rs * Rtop * Rbot * Cb * Cm;
+
+                    tDcGain = gDc;
+
+                    if (a2 > 1.0e-30)
+                    {
+                        const double disc = std::sqrt(std::max(0.0, a1 * a1 - 4.0 * a0 * a2));
+                        const double p1   = (2.0 * a0) / (a1 + disc);
+                        const double p2   = (a1 + disc) / (2.0 * a2);
+                        tHp1Gain = gDc * (p1 * Rtop * Cb - 1.0);
+                        tLp1G    = omegaToTptG(p1);
+                        tLp2G    = omegaToTptG(p2);
+                    }
+                    else
+                    {
+                        // Bright OFF or Volume maxed: exact 1-pole Miller LPF
+                        const double p1 = a0 / std::max(a1, 1.0e-30);
+                        tHp1Gain = -gDc;
+                        tLp1G    = omegaToTptG(p1);
+                        tLp2G    = 1.0;
+                    }
                 }
 
                 if (snap)
                 {
-                    dcGain     = tDcGain;
-                    brightGain = tBrightGain;
-                    lpG        = tLpG;
+                    dcGain  = tDcGain;
+                    hp1Gain = tHp1Gain;
+                    lp1G    = tLp1G;
+                    lp2G    = tLp2G;
                 }
             }
         }
@@ -1102,16 +1168,22 @@ namespace VintageAmpDSP
             if (!std::isfinite(x0))
                 x0 = 0.0;
 
-            dcGain     += smoothAlpha * (tDcGain - dcGain);
-            brightGain += smoothAlpha * (tBrightGain - brightGain);
-            lpG        += smoothAlpha * (tLpG - lpG);
+            dcGain  += smoothAlpha * (tDcGain  - dcGain);
+            hp1Gain += smoothAlpha * (tHp1Gain - hp1Gain);
+            lp1G    += smoothAlpha * (tLp1G    - lp1G);
+            lp2G    += smoothAlpha * (tLp2G    - lp2G);
 
-            const double v     = (x0 - lpState) * lpG;
-            const double lpOut = v + lpState;
-            lpState            = lpOut + v;
+            // Stage 1: Exact lead-lag (gDc * (1 + s/wz) / (1 + s/p1))
+            const double v1  = (x0 - lp1State) * lp1G;
+            const double lp1 = v1 + lp1State;
+            lp1State         = lp1 + v1;
+            const double s1  = x0 * dcGain + (x0 - lp1) * hp1Gain;
 
-            const double hpOut = x0 - lpOut;
-            return x0 * dcGain + hpOut * brightGain;
+            // Stage 2: Secondary high-frequency pole (1 / (1 + s/p2))
+            const double v2  = (s1 - lp2State) * lp2G;
+            const double lp2 = v2 + lp2State;
+            lp2State         = lp2 + v2;
+            return lp2;
         }
 
     private:
@@ -1122,21 +1194,31 @@ namespace VintageAmpDSP
         double lastSourceZ = -1.0;
         bool lastBright = false, lastMod = false;
 
-        double dcGain = 0.35, brightGain = 0.0, lpG = 0.5;
-        double tDcGain = 0.35, tBrightGain = 0.0, tLpG = 0.5;
-        double lpState = 0.0;
+        double dcGain = 0.20, hp1Gain = -0.20, lp1G = 0.15, lp2G = 1.0;
+        double tDcGain = 0.20, tHp1Gain = -0.20, tLp1G = 0.15, tLp2G = 1.0;
+        double lp1State = 0.0;
+        double lp2State = 0.0;
     };
 
     // --------------------------------------------------------------------------
-    // Dry Path 3.3M // 10pF Reverb-Mix Shimmer Filter (Runs at OS Rate)
+    // Exact AB763 Dry Reverb-Mix Network: (3.3M // 10pF) -> (220k // 130pF V4B Miller)
+    //   Zero: 4823 Hz, Pole: 5512 Hz => gentle +1.16 dB HF compensation shelf
     // --------------------------------------------------------------------------
     class DryReverbShimmer
     {
     public:
         void prepare(double osSampleRate) noexcept
         {
-            constexpr double fZero = 1.0 / (2.0 * kPi * 3.3e6 * 10e-12);
-            const double kDry = std::tan(std::min(kPi * fZero / std::max(8000.0, osSampleRate), 1.45));
+            constexpr double rDry       = 3.3e6;
+            constexpr double cDry       = 10.0e-12;
+            constexpr double rMix       = 220.0e3;
+            constexpr double cMillerV4B = 130.0e-12; // V4B 12AX7A Miller (~115pF) + stray (~15pF)
+            constexpr double rPar       = (rDry * rMix) / (rDry + rMix);
+            constexpr double fZero      = 1.0 / (2.0 * kPi * rDry * cDry);
+            constexpr double fPole      = 1.0 / (2.0 * kPi * rPar * (cDry + cMillerV4B));
+            shelfBoost = (fPole / fZero) - 1.0; // Exact +0.1429 (+1.16 dB)
+
+            const double kDry = std::tan(std::min(kPi * fPole / std::max(8000.0, osSampleRate), 1.45));
             dryShelfG = kDry / (1.0 + kDry);
             reset();
         }
@@ -1149,11 +1231,12 @@ namespace VintageAmpDSP
             const double vDry = (dryIn - dryLpState) * dryShelfG;
             const double dLp  = vDry + dryLpState;
             dryLpState = dLp + vDry;
-            return dryIn + (dryIn - dLp) * 0.42;
+            return dryIn + (dryIn - dLp) * shelfBoost;
         }
 
     private:
         double dryShelfG  = 0.08;
+        double shelfBoost = 0.1429;
         double dryLpState = 0.0;
     };
 
@@ -1506,11 +1589,11 @@ namespace VintageAmpDSP
             const double kPiHp = std::tan(std::min(kPi * 58.0 / fs, 1.45));
             piGridHpG = kPiHp / (1.0 + kPiHp);
 
-            // '68 40W Schumacher 022848 OT (38 Hz 1차 롤오프, 125 Hz 철심 플럭스, 14.5 kHz HF 누설)
+            // '68 40W Schumacher 022848 OT (38 Hz primary rolloff, 125 Hz core flux, 11.5 kHz paper-interleaved HF rolloff)
             const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
-            const double kOtHf   = std::tan(std::min(kPi * 14500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * std::min(42000.0, fs * 0.35) / fs, 1.45));
+            const double kOtHf   = std::tan(std::min(kPi * 11500.0 / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * std::min(36000.0, fs * 0.35) / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
             otCoreG  = kOtCore / (1.0 + kOtCore);
@@ -1536,7 +1619,7 @@ namespace VintageAmpDSP
             {
                 initialized = true;
                 currentMod  = crossfireMod;
-                const double piHpFc = crossfireMod ? 58.0 : 30.0;
+                const double piHpFc = crossfireMod ? 34.0 : 28.0;
                 const double kPiHp  = std::tan(std::min(kPi * piHpFc / fs, 1.45));
                 piGridHpG = kPiHp / (1.0 + kPiHp);
                 updateReactiveLoad(crossfireMod);
@@ -1739,13 +1822,44 @@ namespace VintageAmpDSP
     private:
         void updateReactiveLoad(bool crossfireMod) noexcept
         {
-            const double resGainDb = crossfireMod ? 2.40 : 2.60;
-            const double indGainDb = crossfireMod ? 1.55 : 1.40;
+            const double resGainDb = crossfireMod ? 2.60 : 2.85;
+            const double indGainDb = crossfireMod ? 2.20 : 2.00;
 
-            modLevelMatch = crossfireMod ? 0.71 : 0.82;
+            modLevelMatch = crossfireMod ? 0.76 : 0.86;
 
-            calcRlPeaking(0, 92.0,   2.2,  resGainDb);
-            calcRlPeaking(1, 2600.0, 1.15, indGainDb);
+            // 4x10" CTS mechanical resonance (95 Hz) + true voice-coil inductance high-shelf (2.4 kHz, damped by NFB)
+            calcRlPeaking  (0, 95.0,   2.10, resGainDb);
+            calcRlHighShelf(1, 2400.0, 0.65, indGainDb);
+        }
+
+        void calcRlHighShelf(int idx, double fc, double Q, double gainDB) noexcept
+        {
+            if (fc >= fs * 0.45)
+            {
+                rlB0[idx] = 1.0;
+                rlB1[idx] = rlB2[idx] = rlA1[idx] = rlA2[idx] = 0.0;
+                return;
+            }
+            const double A = std::pow(10.0, gainDB / 40.0);
+            const double w0 = 2.0 * kPi * fc / fs;
+            const double cosW0 = std::cos(w0);
+            const double sinW0 = std::sin(w0);
+            const double alpha = sinW0 / (2.0 * std::max(0.15, Q));
+            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
+
+            const double nb0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha);
+            const double nb1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
+            const double nb2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha);
+            const double na0 = (A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha;
+            const double na1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
+            const double na2 = (A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha;
+            const double invA0 = 1.0 / na0;
+
+            rlB0[idx] = nb0 * invA0;
+            rlB1[idx] = nb1 * invA0;
+            rlB2[idx] = nb2 * invA0;
+            rlA1[idx] = na1 * invA0;
+            rlA2[idx] = na2 * invA0;
         }
 
         void calcRlPeaking(int idx, double fc, double Q, double gainDB) noexcept
@@ -1830,13 +1944,14 @@ namespace VintageAmpDSP
             const double kDc = std::tan(std::min(kPi * 20.0 / fs, 1.45));
             diDcGuardG = kDc / (1.0 + kDc);
 
-            const double kMidHi = std::tan(std::min(kPi * std::min(3200.0, fs * 0.40) / fs, 1.45));
-            const double kMidLo = std::tan(std::min(kPi * std::min(1750.0, fs * 0.35) / fs, 1.45));
+            // Authentic 10" CTS paper-cone breakup band (1.4 - 2.8 kHz, woody rather than fizzy)
+            const double kMidHi = std::tan(std::min(kPi * std::min(2800.0, fs * 0.40) / fs, 1.45));
+            const double kMidLo = std::tan(std::min(kPi * std::min(1400.0, fs * 0.35) / fs, 1.45));
             coneMidLpG = kMidHi / (1.0 + kMidHi);
             coneMidHpG = kMidLo / (1.0 + kMidLo);
 
-            const double kLeHi = std::tan(std::min(kPi * std::min(13500.0, fs * 0.43) / fs, 1.45));
-            const double kLeLo = std::tan(std::min(kPi * std::min(9200.0,  fs * 0.40) / fs, 1.45));
+            const double kLeHi = std::tan(std::min(kPi * std::min(12000.0, fs * 0.43) / fs, 1.45));
+            const double kLeLo = std::tan(std::min(kPi * std::min(8200.0,  fs * 0.40) / fs, 1.45));
             leGOpen   = kLeHi / (1.0 + kLeHi);
             leGClosed = kLeLo / (1.0 + kLeLo);
             excAtk = 1.0 - std::exp(-1.0 / std::max(1.0, 0.010 * fs));
@@ -1845,7 +1960,7 @@ namespace VintageAmpDSP
             const std::array<double, 6> tapMs { 0.42, 0.88, 1.44, 2.18, 4.15, 6.45 };
             for (size_t i = 0; i < 6; ++i)
                 reflTaps[i] = std::clamp(tapMs[i] * 0.001 * fs, 1.0, static_cast<double>(kReflBufSize - 2));
-            const double kReflLp = std::tan(std::min(kPi * 2900.0 / fs, 1.45));
+            const double kReflLp = std::tan(std::min(kPi * 2600.0 / fs, 1.45));
             reflLpG = kReflLp / (1.0 + kReflLp);
 
             const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
@@ -1853,18 +1968,19 @@ namespace VintageAmpDSP
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
-            calcHighPass(0, 82.0,   0.82);
-            calcPeaking (1, 108.0,  1.65,  +2.20);
-            calcPeaking (2, 460.0,  1.25,  -2.35);
-            calcPeaking (3, 2050.0, 1.50,  +2.60);
-            calcPeaking (4, 3850.0, 1.90,  +1.55);
-            calcLowPass (5, 4750.0, 0.72);
+            // Authentic 4x10" CTS Open-Back Super Reverb voicing (woody body + smooth paper-cone HF rolloff)
+            calcHighPass(0, 78.0,   0.78);
+            calcPeaking (1, 108.0,  1.55,  +2.00);
+            calcPeaking (2, 340.0,  1.15,  -1.15);
+            calcPeaking (3, 950.0,  1.10,  +0.75);
+            calcPeaking (4, 2150.0, 1.45,  +1.05);
+            calcLowPass (5, 4100.0, 0.72);
 
-            calcHighPass (6, 50.0,    0.7071);
-            calcPeaking  (7, 285.0,   1.25, -0.65);
-            calcLowPass  (8, 5400.0,  0.78);
-            calcPeaking  (9, 110.0,   0.85, +0.55);
-            calcPeaking  (10, 5800.0, 3.20, -4.00);
+            calcHighPass (6, 48.0,    0.7071);
+            calcPeaking  (7, 280.0,   1.20, -0.35);
+            calcLowPass  (8, 4800.0,  0.75);
+            calcPeaking  (9, 115.0,   0.85, +0.45);
+            calcPeaking  (10, 5600.0, 2.80, -4.50);
 
             reset();
         }
@@ -1941,7 +2057,7 @@ namespace VintageAmpDSP
             const double coneBiasOff   = AdaaTanhLUT::evalTanh(kConeBias, lut);
             const double midDrv        = midBand * 1.05;
             const double midHarm       = (coneMidSat.process(midDrv + kConeBias, lut) - coneBiasOff) * kConeNorm - midBand;
-            mech += midHarm * (crossfireMod ? 0.15 : 0.19);
+            mech += midHarm * (crossfireMod ? 0.09 : 0.12);
 
             const double absX = std::abs(mech);
             excursionEnv += ((absX > excursionEnv) ? excAtk : excRel) * (absX - excursionEnv);
@@ -1976,12 +2092,12 @@ namespace VintageAmpDSP
             const double t5 = readTap(reflTaps[5]);
             reflWriteIdx = (reflWriteIdx + 1u) & kReflMask;
 
-            const double rawRefl = t1 * 0.075 - t2 * 0.048 + t3 * 0.042 + t4 * 0.048 - t5 * 0.032;
+            const double rawRefl = t1 * 0.060 - t2 * 0.038 + t3 * 0.035 + t4 * 0.040 - t5 * 0.025;
             const double vRefl = (rawRefl - reflLpState) * reflLpG;
             const double filtRefl = vRefl + reflLpState;
             reflLpState = filtRefl + vRefl;
 
-            double cabSig = (spk - t0 * 0.045 + filtRefl) * 0.96;
+            double cabSig = (spk - t0 * 0.035 + filtRefl) * 0.96;
 
             for (int i = 6; i < 9; ++i)
             {
@@ -2476,13 +2592,13 @@ public:
             juce::ParameterID { "middle", 1 },
             "Middle",
             juce::NormalisableRange<float>(1.0f, 10.0f, 0.1f),
-            3.5f));
+            4.5f));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { "bass", 1 },
             "Bass",
             juce::NormalisableRange<float>(1.0f, 10.0f, 0.1f),
-            2.5f));
+            4.5f));
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
             juce::ParameterID { "reverb", 1 },
@@ -2899,43 +3015,47 @@ private:
 
             for (size_t ch = 0; ch < nCh; ++ch)
             {
-                 if (crossfireMod)
+                if (crossfireMod)
                 {
-                    // '68 AB763 Super Reverb — Cesar Diaz Mod
-                    v2aPreamp[ch].setCathodeShelf(2.36, 0.62, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(22000.0);
-                    v2aPreamp[ch].setHeadroom(2.05, 1.06, false);
-                    v2aPreamp[ch].setParameters(1.26, 0.17, 0.14);
+                    // '68 AB763 Super Reverb — Authentic Cesar Diaz Mod
+                    // (V1 pulled, Tremolo disconnected, Silicon Diode rectifier)
+                    v2aPreamp[ch].setCathodeShelf(8.4, 0.54, 1.00); // 1.5k // 25uF (exact pole 8.4 Hz)
+                    v2aPreamp[ch].setMillerCutoff(18000.0);
+                    v2aPreamp[ch].setHeadroom(2.10, 1.08, false);
+                    v2aPreamp[ch].setParameters(1.25, 0.16, 0.13);
 
-                    // 2.7k // 0.68uF (86.7 Hz) 실기 캐소드 바이패스 로우컷/미드 포커스 (~5.5 dB)
-                    v2bRecovery[ch].setCathodeShelf(86.7, 0.58, 1.18);
-                    v2bRecovery[ch].setMillerCutoff(21000.0);
-                    v2bRecovery[ch].setHeadroom(1.38, 0.70, true);
-                    v2bRecovery[ch].setParameters(3.25, 0.28, 0.15);
+                    // V1 pulled -> V2B sits ALONE on 820R // 25uF: hotter bias, richer H2, full low end!
+                    // (Main 1M Volume pot x 120pF Miller LPF is handled directly in VolumeAndBrightStage)
+                    v2bRecovery[ch].setCathodeShelf(11.5, 0.68, 1.00);
+                    v2bRecovery[ch].setMillerCutoff(15500.0);
+                    v2bRecovery[ch].setHeadroom(1.40, 0.72, true);
+                    v2bRecovery[ch].setParameters(2.85, 0.28, 0.14);
 
-                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(17500.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.52, 0.82, true);
-                    v4bReverbRecovery[ch].setParameters(1.78, 0.24, 0.12);
+                    // V1B 220k shunt & Tremolo removed -> V4B 220k series mix drives PI grid (~245k -> 9.5 kHz warm top!)
+                    v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
+                    v4bReverbRecovery[ch].setMillerCutoff(9500.0);
+                    v4bReverbRecovery[ch].setHeadroom(1.52, 0.80, true);
+                    v4bReverbRecovery[ch].setParameters(1.74, 0.24, 0.12);
                 }
                 else
                 {
                     // '68 AB763 40W Super Reverb — Stock
-                    v2aPreamp[ch].setCathodeShelf(4.24, 0.62, 1.00);
-                    v2aPreamp[ch].setMillerCutoff(24000.0);
+                    v2aPreamp[ch].setCathodeShelf(8.4, 0.54, 1.00); // 1.5k // 25uF (exact pole 8.4 Hz)
+                    v2aPreamp[ch].setMillerCutoff(18500.0);
                     v2aPreamp[ch].setHeadroom(2.20, 1.15, false);
                     v2aPreamp[ch].setParameters(1.22, 0.14, 0.12);
 
-                    // V1B/V2B 공유 820R // 25uF 캐소드 (7.76 Hz)
-                    v2bRecovery[ch].setCathodeShelf(7.76, 0.66, 1.00);
-                    v2bRecovery[ch].setMillerCutoff(23000.0);
-                    v2bRecovery[ch].setHeadroom(1.42, 0.72, true);
-                    v2bRecovery[ch].setParameters(3.12, 0.25, 0.13);
+                    // V1B/V2B shared 820R // 25uF (eff 1.64k -> exact pole 15.5 Hz)
+                    v2bRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
+                    v2bRecovery[ch].setMillerCutoff(16500.0);
+                    v2bRecovery[ch].setHeadroom(1.48, 0.78, true);
+                    v2bRecovery[ch].setParameters(2.65, 0.24, 0.13);
 
-                    v4bReverbRecovery[ch].setCathodeShelf(4.24, 0.62, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(18500.0);
+                    // Stock V4B 220k mix || V1B 220k shunt -> ~115k into PI grid (~15.5 kHz)
+                    v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
+                    v4bReverbRecovery[ch].setMillerCutoff(15500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
-                    v4bReverbRecovery[ch].setParameters(1.74, 0.22, 0.11);
+                    v4bReverbRecovery[ch].setParameters(1.68, 0.22, 0.11);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
@@ -3538,8 +3658,8 @@ public:
 
         setupKnob(volumeSlider,    volumeLabel,    "VOLUME",    6.0);
         setupKnob(trebleSlider,    trebleLabel,    "TREBLE",    6.0);
-        setupKnob(middleSlider,    middleLabel,    "MIDDLE",    3.5);
-        setupKnob(bassSlider,      bassLabel,      "BASS",      2.5);
+        setupKnob(middleSlider,    middleLabel,    "MIDDLE",    4.5);
+        setupKnob(bassSlider,      bassLabel,      "BASS",      4.5);
         setupKnob(reverbSlider,    reverbLabel,    "REVERB",    2.2);
         setupKnob(speedSlider,     speedLabel,     "SPEED",     4.0);
         setupKnob(intensitySlider, intensityLabel, "INTENSITY", 0.0);
