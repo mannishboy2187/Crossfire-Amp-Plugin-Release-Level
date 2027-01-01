@@ -877,7 +877,7 @@ namespace VintageAmpDSP
 
             constexpr double C1 = 250e-12;
             constexpr double C2 = 0.1e-6;
-            constexpr double C3 = 0.047e-6; // Authentic '68 AB763 Super Reverb Vibrato Ch mid cap (C17 = 0.047uF)
+            constexpr double C3 = 0.022e-6; // Authentic '68 AB763
 
             const double Rbm = Rb + Rm;
             const double Rt  = R2;
@@ -1970,7 +1970,7 @@ namespace VintageAmpDSP
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
-            // Authentic 4x10" CTS Open-Back Super Reverb voicing (woody body + smooth paper-cone HF rolloff)
+            // Authentic 4x10" CTS Open-Back 
             calcHighPass(0, 78.0,   0.68);
             calcPeaking (1, 115.0,  1.20,  +0.50);
             calcPeaking (2, 340.0,  1.15,  -1.15);
@@ -3025,7 +3025,7 @@ private:
             {
                 if (crossfireMod)
                 {
-                    // '68 AB763 Super Reverb — Authentic Cesar Diaz Mod
+                    // '68 AB763 mod
                     // (V1 pulled, Tremolo disconnected, Silicon Diode rectifier)
                     v2aPreamp[ch].setCathodeShelf(8.4, 0.54, 1.00); // 1.5k // 25uF (exact pole 8.4 Hz)
                     v2aPreamp[ch].setMillerCutoff(18000.0);
@@ -3047,7 +3047,7 @@ private:
                 }
                 else
                 {
-                    // '68 AB763 40W Super Reverb — Stock
+                    // '68 AB763 40W amp — Stock
                     v2aPreamp[ch].setCathodeShelf(8.4, 0.54, 1.00); // 1.5k // 25uF (exact pole 8.4 Hz)
                     v2aPreamp[ch].setMillerCutoff(18500.0);
                     v2aPreamp[ch].setHeadroom(2.20, 1.15, false);
