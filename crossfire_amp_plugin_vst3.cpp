@@ -668,7 +668,8 @@ namespace VintageAmpDSP
             chargeCoeff    = std::clamp(baseChargeRate * (0.65 + 2.4 * gridBlockWeight), 1.0e-6, 0.25);
             dischargeCoeff = std::clamp(baseDischargeRate, 1.0e-7, 0.05);
 
-            const double newBiasRatio = -std::clamp(asymmetry * 1.05, 0.0, 0.32);
+            // + shift = hotter bias (closer to plate saturation), preserves authentic 12AX7 asymmetry
+            const double newBiasRatio = std::clamp(asymmetry * 0.65, 0.0, 0.22);
             if (newBiasRatio != cachedBiasRatio)
             {
                 cachedBiasRatio = newBiasRatio;
@@ -741,9 +742,8 @@ namespace VintageAmpDSP
 
             // 5. B+4 Rail-Coupled Asymmetric 12AX7 Plate Transfer (Exact C2 ADAA-1)
             const double vNorm         = vg * invPlateHeadroom * invRail;
-            const double dynBias       = biasRatio - cathBiasV * 0.09;
-            const double dynBiasOffset = AdaaAsymTriode::eval(dynBias, lut);
-            const double plateIn       = vNorm + dynBias;
+            const double dynBiasOffset = AdaaAsymTriode::eval(biasRatio - cathBiasV * 0.09, lut);
+            const double plateIn       = vNorm + biasRatio;
             const double plateOut      = (effHeadroom * invSech2Bias)
                                        * (plateSat.process(plateIn, lut) - dynBiasOffset);
 
@@ -1269,7 +1269,7 @@ namespace VintageAmpDSP
             outLpGStock = kLpStock / (1.0 + kLpStock);
             outLpGMod   = kLpMod   / (1.0 + kLpMod);
 
-            calcDripBell(2420.0, 2.1, 2.5);
+            calcDripBell(2650.0, 1.9, 1.8);
 
             // --- 여기 추가 ---
             auto calcDispCoeff = [this](double coeffAt48k) noexcept -> float
@@ -1365,10 +1365,11 @@ namespace VintageAmpDSP
             const double filt = vLp + preLpState;
             preLpState = filt + vLp;
 
-            // b3/invB3-scaled monotonic H2 (prevents wavefolding & curbs asymmetric DC)
-            const double drvIn    = filt * 1.45 * invB3Rail;
-            const double drvShape = drvIn + 0.045 * drvIn * AdaaTanhLUT::evalTanh(drvIn, lut);
-            const double driveRaw = b3Rail * driverSat.process(drvShape, lut) * 0.76;
+            // Pure ADAA-1 asymmetric reverb driver saturation (eliminates 1x non-ADAA aliasing)
+            constexpr double kDrvBias = 0.08;
+            const double drvBiasOff   = AdaaTanhLUT::evalTanh(kDrvBias, lut);
+            const double drvIn        = filt * 1.45 * invB3Rail;
+            const double driveRaw     = b3Rail * (driverSat.process(drvIn + kDrvBias, lut) - drvBiasOff) * 0.76;
 
             // 80 Hz reverb transformer AC coupling (blocks DC amplification in feedback tank)
             const double vDrvDc  = (driveRaw - drvDcHpState) * drvDcHpG;
@@ -1434,10 +1435,11 @@ namespace VintageAmpDSP
             outDcHpState = outDcLp + vOutDc;
             const double recIn = lpOut - outDcLp;
 
-            // V4A (12AX7) 리버브 복구 3극관 비대칭 포화 (리버브 5+ 구간 특유의 진공관 블룸)
-            const double v4aU   = recIn * 1.35 * invB3Rail;
-            const double v4aSh  = v4aU + 0.055 * v4aU * AdaaTanhLUT::evalTanh(v4aU, lut);
-            const double wetOut = b3Rail * v4aRecoverySat.process(v4aSh, lut) * (1.0 / 1.35);
+            // Pure ADAA-1 V4A (12AX7) asymmetric reverb recovery bloom (eliminates 1x non-ADAA aliasing)
+            constexpr double kV4aBias = 0.10;
+            const double v4aBiasOff   = AdaaTanhLUT::evalTanh(kV4aBias, lut);
+            const double v4aU         = recIn * 1.35 * invB3Rail;
+            const double wetOut       = b3Rail * (v4aRecoverySat.process(v4aU + kV4aBias, lut) - v4aBiasOff) * (1.0 / 1.35);
 
             return wetOut * mixCurrent * 1.45;
         }
@@ -1727,8 +1729,8 @@ namespace VintageAmpDSP
             const double sc            = (piOut * openLoopDrive) * rc.invPwrPlate;
 
             const double kneeT    = currentMod ? 0.12 : 0.14;
-            const double kPosGain = currentMod ? 1.085 : 1.045;
-            const double kNegGain = currentMod ? 0.925 : 0.960;
+            const double kPosGain = currentMod ? 1.018 : 1.012;
+            const double kNegGain = currentMod ? 0.982 : 0.988;
 
             constexpr double kAbOverlapSq = 0.038;
             constexpr double kIdleHalf    = 0.0974679434; // 0.5 * sqrt(0.038)
@@ -1779,7 +1781,7 @@ namespace VintageAmpDSP
             const double dH = H - otPrevH;
             otPrevH = H;
 
-            const double mAn     = otCoreSat.process(H + 0.16 * otMirr, lut);
+            const double mAn = otCoreSat.process(0.84 * H + 0.16 * otMirr, lut);
             const double dir     = (dH >= 0.0) ? 1.0 : -1.0;
             const double deltaM  = mAn - otMirr;
             const double pinStep = std::min(0.85, std::abs(dH) * 6.5 + jaRelaxAlpha);
@@ -1822,13 +1824,13 @@ namespace VintageAmpDSP
     private:
         void updateReactiveLoad(bool crossfireMod) noexcept
         {
-            const double resGainDb = crossfireMod ? 2.60 : 2.85;
+            const double resGainDb = crossfireMod ? 2.00 : 2.25;
             const double indGainDb = crossfireMod ? 2.20 : 2.00;
 
             modLevelMatch = crossfireMod ? 0.76 : 0.86;
 
             // 4x10" CTS mechanical resonance (95 Hz) + true voice-coil inductance high-shelf (2.4 kHz, damped by NFB)
-            calcRlPeaking  (0, 95.0,   2.10, resGainDb);
+            calcRlPeaking  (0, 95.0,   1.85, resGainDb);
             calcRlHighShelf(1, 2400.0, 0.65, indGainDb);
         }
 
@@ -1938,7 +1940,7 @@ namespace VintageAmpDSP
             thermAtk = 1.0 - std::exp(-1.0 / std::max(1.0, 0.120 * fs));
             thermRel = 1.0 - std::exp(-1.0 / std::max(1.0, 0.900 * fs));
 
-            const double kDuf = std::tan(std::min(kPi * 165.0 / fs, 1.45));
+            const double kDuf = std::tan(std::min(kPi * 115.0 / fs, 1.45));
             duffingG = kDuf / (1.0 + kDuf);
 
             const double kDc = std::tan(std::min(kPi * 20.0 / fs, 1.45));
@@ -1963,24 +1965,25 @@ namespace VintageAmpDSP
             const double kReflLp = std::tan(std::min(kPi * 2600.0 / fs, 1.45));
             reflLpG = kReflLp / (1.0 + kReflLp);
 
-            const double kIron = std::tan(std::min(kPi * 145.0 / fs, 1.45));
+            const double kIron = std::tan(std::min(kPi * 95.0 / fs, 1.45));
             ironLpG = kIron / (1.0 + kIron);
             const double kPostDc = std::tan(std::min(kPi * 8.0 / fs, 1.45));
             postDcG = kPostDc / (1.0 + kPostDc);
 
             // Authentic 4x10" CTS Open-Back Super Reverb voicing (woody body + smooth paper-cone HF rolloff)
-            calcHighPass(0, 78.0,   0.78);
-            calcPeaking (1, 108.0,  1.55,  +2.00);
+            calcHighPass(0, 78.0,   0.68);
+            calcPeaking (1, 115.0,  1.20,  +0.50);
             calcPeaking (2, 340.0,  1.15,  -1.15);
             calcPeaking (3, 950.0,  1.10,  +0.75);
-            calcPeaking (4, 2150.0, 1.45,  +1.05);
-            calcLowPass (5, 4100.0, 0.72);
+            calcPeaking (4, 2150.0, 1.35,  +0.45);
+            calcLowPass (5, 4600.0, 0.68);
 
             calcHighPass (6, 48.0,    0.7071);
             calcPeaking  (7, 280.0,   1.20, -0.35);
-            calcLowPass  (8, 4800.0,  0.75);
-            calcPeaking  (9, 115.0,   0.85, +0.45);
-            calcPeaking  (10, 5600.0, 2.80, -4.50);
+            calcLowPass  (8, 5800.0,  0.7071);
+            calcPeaking  (9, 115.0,   0.85,  0.00);
+            calcPeaking  (10, 5800.0, 2.40, -2.50);
+
 
             reset();
         }
@@ -1993,6 +1996,7 @@ namespace VintageAmpDSP
             excursionEnv = 0.0;
             coneMidLpSt  = 0.0;
             coneMidHpSt  = 0.0;
+            prevMidBand  = 0.0;
             leState      = 0.0;
             reflLpState  = 0.0;
             reflWriteIdx = 0;
@@ -2013,6 +2017,7 @@ namespace VintageAmpDSP
             excursionEnv = flushDenormal(excursionEnv);
             coneMidLpSt  = flushDenormal(coneMidLpSt);
             coneMidHpSt  = flushDenormal(coneMidHpSt);
+            prevMidBand  = flushDenormal(prevMidBand);
             leState      = flushDenormal(leState);
             reflLpState  = flushDenormal(reflLpState);
             ironLpState  = flushDenormal(ironLpState);
@@ -2028,7 +2033,7 @@ namespace VintageAmpDSP
         {
             if (!std::isfinite(x)) return 0.0;
             const double thermDepth   = crossfireMod ? 0.065 : 0.095;
-            const double duffingDepth = crossfireMod ? 0.070 : 0.105;
+            const double duffingDepth = crossfireMod ? 0.025 : 0.040;
 
             const double pwr = std::min(2.0, x * x);
             thermalEnv += ((pwr > thermalEnv) ? thermAtk : thermRel) * (pwr - thermalEnv);
@@ -2050,13 +2055,15 @@ namespace VintageAmpDSP
             coneMidHpSt = mh + vMh;
             const double midBand = ml - mh;
 
-            // Pure ADAA-1 asymmetric cone breakup (eliminates 1x aliasing)
+            // Pure ADAA-1 asymmetric cone breakup (0.5-sample delay-aligned subtraction)
             const auto* lut = AdaaTanhLUT::getTable();
             constexpr double kConeBias = 0.18;
             constexpr double kConeNorm = 1.0 / (1.05 * 0.968287);
             const double coneBiasOff   = AdaaTanhLUT::evalTanh(kConeBias, lut);
+            const double midRef        = 0.5 * (midBand + prevMidBand);
+            prevMidBand                = midBand;
             const double midDrv        = midBand * 1.05;
-            const double midHarm       = (coneMidSat.process(midDrv + kConeBias, lut) - coneBiasOff) * kConeNorm - midBand;
+            const double midHarm       = (coneMidSat.process(midDrv + kConeBias, lut) - coneBiasOff) * kConeNorm - midRef;
             mech += midHarm * (crossfireMod ? 0.09 : 0.12);
 
             const double absX = std::abs(mech);
@@ -2113,9 +2120,10 @@ namespace VintageAmpDSP
             const double ironHigh = cabSig - ironLow;
 
             // Pure ADAA-1 asymmetric console iron transformer saturation
-            constexpr double kIronHead = 2.4;
-            constexpr double kIronBias = 0.09;
-            constexpr double kIronNorm = 1.008122;
+            // Pure ADAA-1 subtle studio console transformer headroom
+            constexpr double kIronHead = 5.0;
+            constexpr double kIronBias = 0.03;
+            constexpr double kIronNorm = 1.000900;
             const double ironBiasOff   = AdaaTanhLUT::evalTanh(kIronBias, lut);
             const double iu            = ironLow / kIronHead;
             double cOut = (kIronHead * kIronNorm) * (ironSat.process(iu + kIronBias, lut) - ironBiasOff) + ironHigh;
@@ -2224,6 +2232,7 @@ namespace VintageAmpDSP
 
         double coneMidLpG = 0.18, coneMidLpSt = 0.0;
         double coneMidHpG = 0.10, coneMidHpSt = 0.0;
+        double prevMidBand = 0.0;
         double leGOpen = 0.50, leGClosed = 0.35, leState = 0.0;
         double excAtk = 0.002, excRel = 0.00025, excursionEnv = 0.0;
 
@@ -3035,7 +3044,7 @@ private:
                     v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(9500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.52, 0.80, true);
-                    v4bReverbRecovery[ch].setParameters(1.74, 0.24, 0.12);
+                    v4bReverbRecovery[ch].setParameters(1.74, 0.18, 0.12);
                 }
                 else
                 {
@@ -3049,13 +3058,13 @@ private:
                     v2bRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v2bRecovery[ch].setMillerCutoff(16500.0);
                     v2bRecovery[ch].setHeadroom(1.48, 0.78, true);
-                    v2bRecovery[ch].setParameters(2.65, 0.24, 0.13);
+                    v2bRecovery[ch].setParameters(2.65, 0.16, 0.13);
 
                     // Stock V4B 220k mix || V1B 220k shunt -> ~115k into PI grid (~15.5 kHz)
                     v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(15500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
-                    v4bReverbRecovery[ch].setParameters(1.68, 0.22, 0.11);
+                    v4bReverbRecovery[ch].setParameters(1.68, 0.16, 0.11);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
