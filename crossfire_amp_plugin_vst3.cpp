@@ -28,7 +28,7 @@
 //      Bright OFF, physically accurate Cb/(Cb+Cm) ceiling when Bright ON).
 //   3. DryReverbShimmer: Replaced un-terminated +3.05 dB boost with exact AB763
 //      (3.3M // 10pF) into (220k // 130pF V4B Miller) lead-lag network (+1.16 dB shelf).
-//   4. Authentic Cesar Diaz Mod: Fixed V2B to pulled-V1 solo 820R//25uF (hotter bias, full
+//   4. Authentic C■■■■ D■■■ Mod: Fixed V2B to pulled-V1 solo 820R//25uF (hotter bias, full
 //      lows — removed bogus 86.7 Hz bass cut), authentic V4B->PI 220k unshunted 9.5 kHz
 //      Miller rolloff, 68k single input stopper, and 34 Hz PI coupling HPF.
 //   5. TriodeStageZDF & PowerAmpStage: Natural 12AX7 thermal grid knee (eps=0.018),
