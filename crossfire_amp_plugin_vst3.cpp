@@ -862,7 +862,7 @@ namespace VintageAmpDSP
 
             const double t = std::pow(std::clamp(treble, 0.001, 0.999), tExp);
             const double m = std::pow(std::clamp(middle, 0.001, 0.999), mExp);
-            const double b = std::pow(std::clamp(bass,   0.001, 0.999), bExp);
+            const double b = std::pow(std::clamp(bass,   0.015, 0.999), bExp);
 
             constexpr double Rs = 38500.0; // V2A 12AX7A plate output Z (100k || 62.5k)
             constexpr double RL = 1000000.0;
@@ -1595,7 +1595,7 @@ namespace VintageAmpDSP
             const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
             const double kOtHf   = std::tan(std::min(kPi * 11500.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * std::min(36000.0, fs * 0.35) / fs, 1.45));
+            const double kNfb    = std::tan(std::min(kPi * std::min(20000.0, fs * 0.35) / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
             otCoreG  = kOtCore / (1.0 + kOtCore);
@@ -1929,7 +1929,7 @@ namespace VintageAmpDSP
     class DynamicSpeakerStage
     {
     public:
-        static constexpr int    kNumBiquads  = 11;
+        static constexpr int    kNumBiquads  = 10;
         static constexpr size_t kReflBufSize = 2048;
         static constexpr size_t kReflMask    = kReflBufSize - 1;
 
@@ -1981,8 +1981,7 @@ namespace VintageAmpDSP
             calcHighPass (6, 48.0,    0.7071);
             calcPeaking  (7, 280.0,   1.20, -0.35);
             calcLowPass  (8, 5800.0,  0.7071);
-            calcPeaking  (9, 115.0,   0.85,  0.00);
-            calcPeaking  (10, 5800.0, 2.40, -2.50);
+            calcPeaking  (9, 5800.0,  2.40, -2.50);
 
 
             reset();
