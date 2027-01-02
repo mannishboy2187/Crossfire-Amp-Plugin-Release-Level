@@ -1211,7 +1211,7 @@ namespace VintageAmpDSP
         {
             constexpr double rDry       = 3.3e6;
             constexpr double cDry       = 10.0e-12;
-            constexpr double rMix       = 150.0e3;
+            constexpr double rMix       = 220.0e3;
             constexpr double cMillerV4B = 130.0e-12; // V4B 12AX7A Miller (~115pF) + stray (~15pF)
             constexpr double rPar       = (rDry * rMix) / (rDry + rMix);
             constexpr double fZero      = 1.0 / (2.0 * kPi * rDry * cDry);
@@ -1588,19 +1588,14 @@ namespace VintageAmpDSP
         {
             fs = std::max(16000.0, sampleRate);
 
-            const double kPiHp = std::tan(std::min(kPi * 58.0 / fs, 1.45));
-            piGridHpG = kPiHp / (1.0 + kPiHp);
-
-            // '68 40W Schumacher 022848 OT (38 Hz primary rolloff, 125 Hz core flux, 11.5 kHz paper-interleaved HF rolloff)
-            const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
-            const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
+            // '68 40W Schumacher 022848 OT (38 Hz primary rolloff, 125 Hz core flux, 6 kHz open-loop HF pole)
+            const double kOtSub  = std::tan(std::min(kPi * 38.0   / fs, 1.45));
+            const double kOtCore = std::tan(std::min(kPi * 125.0  / fs, 1.45));
             const double kOtHf   = std::tan(std::min(kPi * 6000.0 / fs, 1.45));
-            const double kNfb    = std::tan(std::min(kPi * std::min(20000.0, fs * 0.35) / fs, 1.45));
-            const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
+            const double kDcOut  = std::tan(std::min(kPi * 8.0    / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
             otCoreG  = kOtCore / (1.0 + kOtCore);
             otHfG    = kOtHf   / (1.0 + kOtHf);
-            nfbLpG   = kNfb    / (1.0 + kNfb);
             outDcG   = kDcOut  / (1.0 + kDcOut);
 
             jaRelaxAlpha = 1.0 - std::exp(-1.0 / std::max(1.0, 0.000113 * fs));
@@ -1630,7 +1625,6 @@ namespace VintageAmpDSP
 
         void reset() noexcept
         {
-            nfbState    = 0.0;
             nfbOut      = 0.0;
             piHpState   = 0.0;
             otSubState  = 0.0;
@@ -1652,7 +1646,6 @@ namespace VintageAmpDSP
 
         void sanitize() noexcept
         {
-            nfbState    = flushDenormal(nfbState);
             nfbOut      = flushDenormal(nfbOut);
             piHpState   = flushDenormal(piHpState);
             otSubState  = flushDenormal(otSubState);
@@ -1699,7 +1692,7 @@ namespace VintageAmpDSP
             return rc;
         }
 
-        inline double processSample(double x, bool cabSimOn, const RailCache& rc,
+        inline double processSample(double x, const RailCache& rc,
                                     const AdaaTanhLUT::Entry* lut,
                                     double& currentAcc) noexcept
         {
@@ -1814,7 +1807,6 @@ namespace VintageAmpDSP
             outDcState = dcLp + vDcOut;
             const double out = (loadedOut - dcLp) * modLevelMatch;
 
-            (void)cabSimOn;
             return out;
         }
 
@@ -1902,7 +1894,7 @@ namespace VintageAmpDSP
         double otSubHpG = 0.00042, otSubState = 0.0;
         double otCoreG  = 0.0017,  otCoreState = 0.0;
         double otHfG    = 0.18,    otHfState = 0.0;
-        double nfbLpG   = 0.21,    nfbState = 0.0, nfbOut = 0.0;
+        double nfbOut   = 0.0;   nfbState = 0.0, nfbOut = 0.0;
         double outDcG   = 0.00013, outDcState = 0.0;
         double otPrevH  = 0.0,     otMirr = 0.0;
         double pwrGridChg = 0.0004, pwrGridDis = 0.00024;
@@ -2193,31 +2185,6 @@ namespace VintageAmpDSP
             b2[idx] = ((1.0 + cosW0) * 0.5)  * invNa0;
             a1[idx] = (-2.0 * cosW0)         * invNa0;
             a2[idx] = (1.0 - alpha)          * invNa0;
-        }
-
-        void calcHighShelf(int idx, double fc, double Q, double gainDB) noexcept
-        {
-            if (fc >= fs * 0.45)
-            {
-                b0[idx] = 1.0; b1[idx] = b2[idx] = a1[idx] = a2[idx] = 0.0;
-                return;
-            }
-            const double A = std::pow(10.0, gainDB / 40.0);
-            const double w0 = 2.0 * kPi * fc / fs;
-            const double cosW0 = std::cos(w0);
-            const double sinW0 = std::sin(w0);
-            const double alpha = sinW0 / (2.0 * std::max(0.15, Q));
-            const double twoSqrtAAlpha = 2.0 * std::sqrt(A) * alpha;
-
-            const double nb0 = A * ((A + 1.0) + (A - 1.0) * cosW0 + twoSqrtAAlpha);
-            const double nb1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cosW0);
-            const double nb2 = A * ((A + 1.0) + (A - 1.0) * cosW0 - twoSqrtAAlpha);
-            const double na0 = (A + 1.0) - (A - 1.0) * cosW0 + twoSqrtAAlpha;
-            const double na1 = 2.0 * ((A - 1.0) - (A + 1.0) * cosW0);
-            const double na2 = (A + 1.0) - (A - 1.0) * cosW0 - twoSqrtAAlpha;
-            const double invA0 = 1.0 / na0;
-            b0[idx] = nb0 * invA0; b1[idx] = nb1 * invA0; b2[idx] = nb2 * invA0;
-            a1[idx] = na1 * invA0; a2[idx] = na2 * invA0;
         }
 
         double fs = 48000.0;
@@ -2708,11 +2675,24 @@ public:
         dryScratch.setSize(2, preparedMaxBlockSize, false, true, true);
         osScratch.setSize(2, preparedMaxBlockSize, false, true, true);
 
-        const bool isBypassed = pBypass->load() > 0.5f;
-        const double initTrim = static_cast<double>(juce::Decibels::decibelsToGain(pInputGain->load()))
-                              * VintageAmpDSP::kHiZInputCalibrationGain;
-        const double initMst  = VintageAmpDSP::computeMasterGain(static_cast<double>(pMaster->load()));
-        const double initRoom = std::clamp(static_cast<double>(pRoom->load()) / 100.0, 0.0, 1.0);
+        const bool   isBypassed      = pBypass->load() > 0.5f;
+        const bool   initCabSim      = pCabSim->load() > 0.5f;
+        const bool   initMod         = pCrossfireMod->load() > 0.5f;
+        const bool   initBright      = pBright->load() > 0.5f;
+
+        const double initTrim        = static_cast<double>(juce::Decibels::decibelsToGain(pInputGain->load()))
+                                     * VintageAmpDSP::kHiZInputCalibrationGain;
+        const double initVol         = std::clamp((static_cast<double>(pVolume->load()) - 1.0) / 9.0, 0.0, 1.0);
+        const double initT           = std::clamp((static_cast<double>(pTreble->load()) - 1.0) / 9.0, 0.0, 1.0);
+        const double initM           = std::clamp((static_cast<double>(pMiddle->load()) - 1.0) / 9.0, 0.0, 1.0);
+        const double initB           = std::clamp((static_cast<double>(pBass->load())   - 1.0) / 9.0, 0.0, 1.0);
+        const double initRevNorm     = std::clamp(static_cast<double>(pReverb->load()) / 10.0, 0.0, 1.0);
+        const double initRevMix      = std::pow(initRevNorm, initMod ? 1.25 : 1.45) * (initMod ? 0.44 : 0.42);
+        const double initTremSpeedHz = 1.4 + std::clamp((static_cast<double>(pSpeed->load()) - 1.0) / 9.0, 0.0, 1.0) * 8.6;
+        const double initTremInt     = std::clamp(static_cast<double>(pIntensity->load()) / 10.0, 0.0, 1.0);
+        const double initMst         = VintageAmpDSP::computeMasterGain(static_cast<double>(pMaster->load()));
+        const double initRoom        = initCabSim ? std::clamp(static_cast<double>(pRoom->load()) / 100.0, 0.0, 1.0) : 0.0;
+
         roomSmooth.reset(baseSampleRate, 0.015);
         roomSmooth.setCurrentAndTargetValue(initRoom);
 
@@ -2728,16 +2708,22 @@ public:
             switchFadeSmooth[ch].setCurrentAndTargetValue(1.0);
             inputTrimSmooth[ch].setCurrentAndTargetValue(initTrim);
             masterGainSmooth[ch].setCurrentAndTargetValue(initMst);
-            tremIntSmooth[ch].setCurrentAndTargetValue(0.0);
-            springReverb1x[ch].setTargetMix(0.0, true);
+            tremIntSmooth[ch].setCurrentAndTargetValue(initTremInt);
+
+            bPlusLadder[ch].reset(initMod);
+            toneStack[ch].updateCoefficients(initT, initM, initB, initMod, true);
+            volumeBright[ch].setTarget(initVol, initBright, initMod,
+                                       toneStack[ch].getOutputImpedance(), true);
+            springReverb1x[ch].setTargetMix(initRevMix, true);
+            tremolo[ch].setSpeed(initTremSpeedHz);
+            powerAmp[ch].setConfiguration(initMod);
         }
 
-        stateInitialized      = false;
-        lastCabSimState       = true;
-        lastCrossfireModState = false;
+        stateInitialized      = true;
+        lastCabSimState       = initCabSim;
+        lastCrossfireModState = initMod;
         wasFullyBypassed      = isBypassed;
         inputPeakMeter.store(0.0f, std::memory_order_relaxed);
-    }
 
     void releaseResources() override
     {
@@ -3010,7 +2996,7 @@ private:
         const auto* lut = (adaaLut != nullptr) ? adaaLut : VintageAmpDSP::AdaaTanhLUT::getTable();
 
         auto runAmpCore = [this, lut, crossfireMod, tNorm, mNorm, bNorm,
-                           volNorm, brightOn, tremSpeedHz, cabSimOn,
+                           volNorm, brightOn, tremSpeedHz,
                            numSamples](juce::dsp::AudioBlock<float>& osBlock, size_t osFactor) noexcept
         {
             const size_t nCh         = osBlock.getNumChannels();
@@ -3036,7 +3022,7 @@ private:
                     v2bRecovery[ch].setHeadroom(1.40, 0.72, true);
                     v2bRecovery[ch].setParameters(2.85, 0.28, 0.14);
 
-                    // V1B 220k shunt & Tremolo removed -> V4B 220k series mix drives PI grid (~245k -> 9.5 kHz warm top!)
+                    // V1B 220k shunt & Tremolo removed -> V4B 220k series mix drives PI grid
                     v4bReverbRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(13000.0);
                     v4bReverbRecovery[ch].setHeadroom(1.52, 0.80, true);
@@ -3100,7 +3086,7 @@ private:
                             x = dryShimmer[ch].processSample(x);
                             x = v4bReverbRecovery[ch].processSample(x, b4, invB4, lut) * v1MixBoost;
                             x = tremolo[ch].processSample(x, tremInt, crossfireMod);
-                            x = powerAmp[ch].processSample(x, cabSimOn, railCache, lut, currentAcc);
+                            x = powerAmp[ch].processSample(x, railCache, lut, currentAcc);
                             subPtr[k] = static_cast<float>(x);
                         }
 
@@ -3153,9 +3139,9 @@ private:
                             const double dryVal  = (k < 4u) ? dryOS[k] : 0.0;
 
                             double x = dryVal + wet;
-                            x = v4bReverbRecovery[ch].processSample(x * v1MixBoost, b4, invB4, lut);
+                            x = v4bReverbRecovery[ch].processSample(x, b4, invB4, lut) * v1MixBoost;
                             x = tremolo[ch].processSample(x, tremInt, crossfireMod);
-                            x = powerAmp[ch].processSample(x, cabSimOn, railCache, lut, currentAcc);
+                            x = powerAmp[ch].processSample(x, railCache, lut, currentAcc);
                             subPtr[k] = static_cast<float>(x);
                         }
 
