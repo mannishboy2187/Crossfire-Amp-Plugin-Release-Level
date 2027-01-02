@@ -658,7 +658,7 @@ namespace VintageAmpDSP
             if (kCond != cachedGridCond)
             {
                 cachedGridCond = kCond;
-                constexpr double eps = 0.018;
+                constexpr double eps = 0.011;
                 const double invOnePlusK = 1.0 / (1.0 + kCond);
                 zdfC1   = (1.0 + 0.5 * kCond) * invOnePlusK;
                 zdfC2   = (0.5 * kCond) * invOnePlusK;
@@ -982,7 +982,7 @@ namespace VintageAmpDSP
             tSvfCbp = d1 / std::max(w0, 1e-6);
             tSvfClp = d0 / std::max(w0 * w0, 1e-6);
 
-            constexpr double kMakeupGain = 24.5;
+            constexpr double kMakeupGain = 29.5;
             tGainInf = (b3 * invA3) * kMakeupGain;
 
             if (snap)
@@ -1097,7 +1097,7 @@ namespace VintageAmpDSP
                 (void)crossfireMod;
                 const double vClamped = std::clamp(volumeNorm, 0.0, 1.0);
                 // Vintage CTS 1M Audio (Log) pot curve (~19% @ noon)
-                const double alpha = std::pow(vClamped, 2.35);
+                const double alpha = std::pow(vClamped, 2.05);
 
                 constexpr double Rp = 1000000.0;
                 const double     Rs = std::clamp(sourceZ, 5000.0, 220000.0);
@@ -1666,9 +1666,9 @@ namespace VintageAmpDSP
         static inline RailCache makeRailCache(double b1, double b2, double b3, bool crossfireMod) noexcept
         {
             RailCache rc;
-            const double piBase   = crossfireMod ? 1.42 : 1.46;
+            const double piBase   = 1.15;
             // AB763 12AT7 LTP (82k / 100k 플레이트 저항에 의한 자연스러운 비대칭)
-            const double mismatch = crossfireMod ? 0.015 : 0.035;
+            const double mismatch = crossfireMod ? 0.030 : 0.055;
             rc.ltpPHeadroom   = piBase * (1.0 + mismatch) * b3;
             rc.ltpNHeadroom   = piBase * (1.0 - mismatch) * b3;
             rc.invLtpP        = 1.0 / rc.ltpPHeadroom;
@@ -1676,7 +1676,7 @@ namespace VintageAmpDSP
             rc.ltpBiasP       =  (crossfireMod ? 0.11 : 0.15) * b3;
             rc.ltpBiasN       =  (crossfireMod ? 0.11 : 0.15) * b3;
 
-            const double ab763Scale = crossfireMod ? 1.24 : 1.16;
+            const double ab763Scale = crossfireMod ? 1.22 : 1.16;
             const double nomRail    = crossfireMod ? 1.01 : 0.95;
             const double b2Norm     = std::clamp(b2 / nomRail, 0.70, 1.15);
 
@@ -1684,7 +1684,7 @@ namespace VintageAmpDSP
             rc.pwrPlateScale = ab763Scale * b1;
             rc.invPwrPlate   = 1.0 / std::max(0.55, rc.pwrPlateScale);
             rc.screenDrive   = 0.25 + 0.75 * b2Norm;
-            rc.pwrGridThresh = (crossfireMod ? 0.88 : 0.82) * b2Norm;
+            rc.pwrGridThresh = (crossfireMod ? 0.84 : 0.78) * b2Norm;
 
             // 40W 022848 OT 철심 포화 민감도
             rc.otFluxScale    = (crossfireMod ? 0.52 : 0.58) / std::max(0.55, b1);
@@ -1706,7 +1706,7 @@ namespace VintageAmpDSP
             const double piCoupled = x - piLp;
 
             // 2. Closed-Loop Global Negative Feedback ('68 AB763 2-ohm tap, 820R/100R 느슨한 댐핑)
-            const double nfbBeta = currentMod ? 0.25 : 0.30;
+            const double nfbBeta = currentMod ? 0.22 : 0.24;
 
             // 3. Differential 2-Branch 12AT7 Long-Tailed Pair PI (B+3 Coupled, ADAA-LUT)
             const double piDiff = piCoupled - nfbBeta * nfbOut;
@@ -1718,12 +1718,12 @@ namespace VintageAmpDSP
 
             // 4. '68 AB763 Fixed-Bias Class-AB1/AB2 Dual 6L6GC Push-Pull (40W)
             //    B+2 스크린 압축(screenDrive) + 1.5k/0.1uF 그리드 전도 및 바이어스 시프트
-            const double openLoopDrive = (currentMod ? 4.25 : 4.00) * rc.screenDrive;
+            const double openLoopDrive = 4.65 * rc.screenDrive;
             const double sc            = (piOut * openLoopDrive) * rc.invPwrPlate;
 
-            const double kneeT    = currentMod ? 0.12 : 0.14;
-            const double kPosGain = currentMod ? 1.018 : 1.012;
-            const double kNegGain = currentMod ? 0.982 : 0.988;
+            const double kneeT    = currentMod ? 0.10 : 0.12;
+            const double kPosGain = currentMod ? 1.028 : 1.024;
+            const double kNegGain = currentMod ? 0.972 : 0.976;
 
             constexpr double kAbOverlapSq = 0.038;
             constexpr double kIdleHalf    = 0.0974679434; // 0.5 * sqrt(0.038)
@@ -3017,17 +3017,16 @@ private:
                     v2aPreamp[ch].setParameters(1.25, 0.16, 0.13);
 
                     // V1 pulled -> V2B sits ALONE on 820R // 25uF: hotter bias, richer H2, full low end!
-                    // (Main 1M Volume pot x 120pF Miller LPF is handled directly in VolumeAndBrightStage)
                     v2bRecovery[ch].setCathodeShelf(11.5, 0.68, 1.00);
                     v2bRecovery[ch].setMillerCutoff(15500.0);
-                    v2bRecovery[ch].setHeadroom(1.40, 0.72, true);
-                    v2bRecovery[ch].setParameters(2.85, 0.28, 0.14);
+                    v2bRecovery[ch].setHeadroom(1.36, 0.68, true);
+                    v2bRecovery[ch].setParameters(3.00, 0.28, 0.14);
 
                     // V1B 220k shunt & Tremolo removed -> V4B 220k series mix drives PI grid
                     v4bReverbRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(13000.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.52, 0.80, true);
-                    v4bReverbRecovery[ch].setParameters(1.74, 0.18, 0.12);
+                    v4bReverbRecovery[ch].setHeadroom(1.44, 0.74, true);
+                    v4bReverbRecovery[ch].setParameters(1.88, 0.20, 0.12);
                 }
                 else
                 {
@@ -3040,14 +3039,14 @@ private:
                     // V1B/V2B shared 820R // 25uF (eff 1.64k -> exact pole 15.5 Hz)
                     v2bRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v2bRecovery[ch].setMillerCutoff(16500.0);
-                    v2bRecovery[ch].setHeadroom(1.48, 0.78, true);
-                    v2bRecovery[ch].setParameters(2.65, 0.16, 0.13);
+                    v2bRecovery[ch].setHeadroom(1.40, 0.72, true);
+                    v2bRecovery[ch].setParameters(2.80, 0.20, 0.13);
 
                     // Stock V4B 220k mix || V1B 220k shunt -> ~115k into PI grid (~15.5 kHz)
                     v4bReverbRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(15500.0);
-                    v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
-                    v4bReverbRecovery[ch].setParameters(1.68, 0.16, 0.11);
+                    v4bReverbRecovery[ch].setHeadroom(1.48, 0.76, true);
+                    v4bReverbRecovery[ch].setParameters(1.82, 0.18, 0.11);
                 }
 
                 toneStack[ch].updateCoefficients(tNorm, mNorm, bNorm, crossfireMod);
