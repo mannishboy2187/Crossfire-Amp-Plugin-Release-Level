@@ -423,9 +423,9 @@ namespace VintageAmpDSP
         {
             sag1 = sag2 = sag3 = sag4 = 0.0;
             ripCos = 1.0; ripSin = 0.0; ripRenorm = 0u;
-            const double nom = crossfireMod ? 1.05 : 0.95;
+            const double nom = crossfireMod ? 1.01 : 0.95;
             b1 = b2 = b3 = nom;
-            b4 = nom * (crossfireMod ? 1.07 : 1.00);
+            b4 = nom * (crossfireMod ? 1.03 : 1.00);
         }
 
         void sanitize() noexcept
@@ -439,7 +439,7 @@ namespace VintageAmpDSP
         inline void step(double powerCurrentDemand, bool crossfireMod) noexcept
         {
             const double load = std::isfinite(powerCurrentDemand) ? std::clamp(powerCurrentDemand, 0.0, 1.0) : 0.0;
-            const double nominalRail = crossfireMod ? 1.05 : 0.95;
+            const double nominalRail = crossfireMod ? 1.01 : 0.95;
 
             const double target1 = (crossfireMod ? 0.038 : 0.115) * load;
             const double atk1 = crossfireMod ? modAtk1 : sfAtk1;
@@ -456,7 +456,7 @@ namespace VintageAmpDSP
             const double target4 = 0.42 * sag3;
             sag4 += ((target4 > sag4) ? b4Atk : b4Rel) * (target4 - sag4);
 
-            const double v1PulledLift = crossfireMod ? 1.07 : 1.00;
+            const double v1PulledLift = crossfireMod ? 1.03 : 1.00;
 
             const double nextRC = ripCos * ripDCos - ripSin * ripDSin;
             const double nextRS = ripSin * ripDCos + ripCos * ripDSin;
@@ -1106,7 +1106,7 @@ namespace VintageAmpDSP
                 const double Rtop = Rp * (1.0 - alpha);
                 const double Rbot = Rp * alpha;
 
-                const double gDc = Rbot / (Rs + Rp);
+                const double gDc = alpha;
 
                 // C1-smooth prewarped TPT pole mapping (exact tan() up to fs/4, monotonic -> 1.0 above)
                 auto omegaToTptG = [this](double wp) noexcept -> double
@@ -1211,7 +1211,7 @@ namespace VintageAmpDSP
         {
             constexpr double rDry       = 3.3e6;
             constexpr double cDry       = 10.0e-12;
-            constexpr double rMix       = 220.0e3;
+            constexpr double rMix       = 150.0e3;
             constexpr double cMillerV4B = 130.0e-12; // V4B 12AX7A Miller (~115pF) + stray (~15pF)
             constexpr double rPar       = (rDry * rMix) / (rDry + rMix);
             constexpr double fZero      = 1.0 / (2.0 * kPi * rDry * cDry);
@@ -1253,7 +1253,7 @@ namespace VintageAmpDSP
         {
             fs = std::max(8000.0, baseFs);
 
-            const double kHp = std::tan(std::min(kPi * 190.0 / fs, 1.45));
+            const double kHp = std::tan(std::min(kPi * 318.0 / fs, 1.45));
             preHpG = kHp / (1.0 + kHp);
             const double kLpIn = std::tan(std::min(kPi * 4600.0 / fs, 1.45));
             preLpG = kLpIn / (1.0 + kLpIn);
@@ -1261,7 +1261,7 @@ namespace VintageAmpDSP
             const double kDrvHp = std::tan(std::min(kPi * 80.0 / fs, 1.45));
             drvDcHpG = kDrvHp / (1.0 + kDrvHp);
 
-            const double kOutHp = std::tan(std::min(kPi * 120.0 / fs, 1.45));
+            const double kOutHp = std::tan(std::min(kPi * 300.0 / fs, 1.45));
             outDcHpG = kOutHp / (1.0 + kOutHp);
 
             const double kLpStock = std::tan(std::min(kPi * 3800.0 / fs, 1.45));
@@ -1594,7 +1594,7 @@ namespace VintageAmpDSP
             // '68 40W Schumacher 022848 OT (38 Hz primary rolloff, 125 Hz core flux, 11.5 kHz paper-interleaved HF rolloff)
             const double kOtSub  = std::tan(std::min(kPi * 38.0    / fs, 1.45));
             const double kOtCore = std::tan(std::min(kPi * 125.0   / fs, 1.45));
-            const double kOtHf   = std::tan(std::min(kPi * 11500.0 / fs, 1.45));
+            const double kOtHf   = std::tan(std::min(kPi * 6000.0 / fs, 1.45));
             const double kNfb    = std::tan(std::min(kPi * std::min(20000.0, fs * 0.35) / fs, 1.45));
             const double kDcOut  = std::tan(std::min(kPi * 8.0     / fs, 1.45));
             otSubHpG = kOtSub  / (1.0 + kOtSub);
@@ -1621,7 +1621,7 @@ namespace VintageAmpDSP
             {
                 initialized = true;
                 currentMod  = crossfireMod;
-                const double piHpFc = crossfireMod ? 34.0 : 28.0;
+                const double piHpFc = 42.0;
                 const double kPiHp  = std::tan(std::min(kPi * piHpFc / fs, 1.45));
                 piGridHpG = kPiHp / (1.0 + kPiHp);
                 updateReactiveLoad(crossfireMod);
@@ -1681,10 +1681,10 @@ namespace VintageAmpDSP
             rc.invLtpP        = 1.0 / rc.ltpPHeadroom;
             rc.invLtpN        = 1.0 / rc.ltpNHeadroom;
             rc.ltpBiasP       =  (crossfireMod ? 0.11 : 0.15) * b3;
-            rc.ltpBiasN       = -(crossfireMod ? 0.11 : 0.15) * b3;
+            rc.ltpBiasN       =  (crossfireMod ? 0.11 : 0.15) * b3;
 
             const double ab763Scale = crossfireMod ? 1.24 : 1.16;
-            const double nomRail    = crossfireMod ? 1.05 : 0.95;
+            const double nomRail    = crossfireMod ? 1.01 : 0.95;
             const double b2Norm     = std::clamp(b2 / nomRail, 0.70, 1.15);
 
             // B+1: 6L6GC 플레이트 최대 스윙 헤드룸 / B+2: 스크린 그리드 증폭(gm) 압축 분리
@@ -1805,11 +1805,8 @@ namespace VintageAmpDSP
                 loadedOut = y;
             }
 
-            // 7. Update TPT-damped Global NFB state
-            const double vNfb = (loadedOut - nfbState) * nfbLpG;
-            const double nfbNext = vNfb + nfbState;
-            nfbState = nfbNext + vNfb;
-            nfbOut   = nfbNext;
+            // 7. Pure resistive Global NFB tap (removes HF resonance)
+            nfbOut = loadedOut;
 
             // 8. 8 Hz Output DC Blocker + Stock<->Mod loudness match
             const double vDcOut = (loadedOut - outDcState) * outDcG;
@@ -3040,8 +3037,8 @@ private:
                     v2bRecovery[ch].setParameters(2.85, 0.28, 0.14);
 
                     // V1B 220k shunt & Tremolo removed -> V4B 220k series mix drives PI grid (~245k -> 9.5 kHz warm top!)
-                    v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
-                    v4bReverbRecovery[ch].setMillerCutoff(9500.0);
+                    v4bReverbRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
+                    v4bReverbRecovery[ch].setMillerCutoff(13000.0);
                     v4bReverbRecovery[ch].setHeadroom(1.52, 0.80, true);
                     v4bReverbRecovery[ch].setParameters(1.74, 0.18, 0.12);
                 }
@@ -3060,7 +3057,7 @@ private:
                     v2bRecovery[ch].setParameters(2.65, 0.16, 0.13);
 
                     // Stock V4B 220k mix || V1B 220k shunt -> ~115k into PI grid (~15.5 kHz)
-                    v4bReverbRecovery[ch].setCathodeShelf(8.4, 0.54, 1.00);
+                    v4bReverbRecovery[ch].setCathodeShelf(15.5, 0.55, 1.00);
                     v4bReverbRecovery[ch].setMillerCutoff(15500.0);
                     v4bReverbRecovery[ch].setHeadroom(1.56, 0.84, true);
                     v4bReverbRecovery[ch].setParameters(1.68, 0.16, 0.11);
@@ -3101,7 +3098,7 @@ private:
                             x = volumeBright[ch].processSample(x);
                             x = v2bRecovery[ch].processSample(x, b4, invB4, lut);
                             x = dryShimmer[ch].processSample(x);
-                            x = v4bReverbRecovery[ch].processSample(x * v1MixBoost, b4, invB4, lut);
+                            x = v4bReverbRecovery[ch].processSample(x, b4, invB4, lut) * v1MixBoost;
                             x = tremolo[ch].processSample(x, tremInt, crossfireMod);
                             x = powerAmp[ch].processSample(x, cabSimOn, railCache, lut, currentAcc);
                             subPtr[k] = static_cast<float>(x);
