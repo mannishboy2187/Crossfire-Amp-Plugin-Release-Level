@@ -1894,7 +1894,7 @@ namespace VintageAmpDSP
         double otSubHpG = 0.00042, otSubState = 0.0;
         double otCoreG  = 0.0017,  otCoreState = 0.0;
         double otHfG    = 0.18,    otHfState = 0.0;
-        double nfbOut   = 0.0;   nfbState = 0.0, nfbOut = 0.0;
+        double nfbOut   = 0.0;
         double outDcG   = 0.00013, outDcState = 0.0;
         double otPrevH  = 0.0,     otMirr = 0.0;
         double pwrGridChg = 0.0004, pwrGridDis = 0.00024;
@@ -2724,6 +2724,7 @@ public:
         lastCrossfireModState = initMod;
         wasFullyBypassed      = isBypassed;
         inputPeakMeter.store(0.0f, std::memory_order_relaxed);
+    }
 
     void releaseResources() override
     {
